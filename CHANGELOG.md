@@ -1,5 +1,28 @@
 ## [Unreleased]
 
+## [0.1.6] — 2026-11-29
+
+### Fixed
+
+- **Sustained-load ceiling raised: no more HTTP 500s above ~100 req/s.**
+  Every store bucket open dialed a fresh Valkey TCP connection (two per
+  handler request plus control-plane ops), and those short-lived
+  connections piled up in TIME_WAIT until the ephemeral port range ran
+  out (`connect: Cannot assign requested address`). Valkey connections
+  are now pooled per process and checked out lazily on a bucket's first
+  store op, so a handler that never touches the store never dials.
+  Measured with a 2 s-sleep stub under closed-loop load: 350 open
+  requests went from 7,046 errors to 0 at ~170 req/s (#111).
+
+### Security
+
+- Dependency advisories cleared: `url` 2.5.9 (RUSTSEC-2026-0592, stack
+  overflow in `Url::origin()` on nested `blob:` URLs), wasmtime family
+  48.0.9 (RUSTSEC-2026-0566..0572, incl. a guest-triggered host abort).
+  `chrono` is marked unmaintained (RUSTSEC-2026-0543) with no patched
+  release; exempted in `deny.toml` pending the jiff migration (#112, #113).
+
+
 ## [0.1.5] — 2026-11-09
 
 ### Security
