@@ -1818,9 +1818,46 @@ fn error_response(status: StatusCode, msg: &str) -> Response {
         .expect("error response build should not fail")
 }
 
+/// Parse a `WM_MAX_BLOCKING_THREADS` value (throughput knob, 2026-11-30
+/// thread-cap writeup). Handlers run on tokio's blocking pool and a
+/// sleeping handler holds one thread for its whole sleep, so the pool
+/// size caps concurrently open requests; tokio's default is 512. Each
+/// blocking thread reserves ~2 MiB of virtual stack (mostly non-resident),
+/// so a few thousand fit within a 1 GiB pod. Must be a positive integer —
+/// a malformed value fails fast at startup naming the variable.
+pub fn parse_max_blocking_threads(raw: &str) -> Result<usize, String> {
+    let n: usize = raw
+        .trim()
+        .parse()
+        .map_err(|_| format!("expected a positive integer, got {raw:?}"))?;
+    if n == 0 {
+        return Err(format!("must be >= 1, got {n}"));
+    }
+    Ok(n)
+}
+
+/// tokio's default blocking-pool cap when `WM_MAX_BLOCKING_THREADS` is unset.
+pub const DEFAULT_MAX_BLOCKING_THREADS: usize = 512;
+
 #[cfg(test)]
 mod tests {
     use axum::http::{StatusCode, Uri};
+
+    use super::parse_max_blocking_threads;
+
+    #[test]
+    fn parse_max_blocking_threads_accepts_positive_integers() {
+        assert_eq!(parse_max_blocking_threads("512").unwrap(), 512);
+        assert_eq!(parse_max_blocking_threads(" 4096\n").unwrap(), 4096);
+    }
+
+    #[test]
+    fn parse_max_blocking_threads_rejects_malformed_values() {
+        assert!(parse_max_blocking_threads("0").is_err());
+        assert!(parse_max_blocking_threads("-1").is_err());
+        assert!(parse_max_blocking_threads("many").is_err());
+        assert!(parse_max_blocking_threads("").is_err());
+    }
 
     use super::{
         build_axum_response_owned, build_streaming_response, error_response,

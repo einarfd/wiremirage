@@ -73,5 +73,5 @@ pub use bindings::wiremirage::handler::http::{Header, PathParam, Request, Respon
 pub use host_state::HostState;
 pub use log::{LogCapture, LogLevel, LogRecord};
 pub use runtime::{BucketHandles, Runtime};
-pub use server::{AppState, router};
+pub use server::{AppState, DEFAULT_MAX_BLOCKING_THREADS, parse_max_blocking_threads, router};
 pub use store::{Bucket, Storage, StoreError};

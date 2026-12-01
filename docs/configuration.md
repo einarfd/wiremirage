@@ -63,6 +63,19 @@ carry credentials.
   `X-Forwarded-Proto` when `WM_TRUSTED_PROXY` is set). A malformed value
   (wrong scheme, path, empty host) fails fast at startup.
 
+## Throughput and handler concurrency
+
+- `WM_MAX_BLOCKING_THREADS` — size of tokio's blocking thread pool. Every
+  handler runs on a blocking thread, and a handler that calls `host.sleep`
+  holds that thread for the whole sleep, so this pool caps how many
+  requests can be open at once. Default `512` (tokio's default) — at a 2 s
+  sleep that's ~256 req/s per replica before requests start queueing.
+  Each blocking thread reserves ~2 MiB of virtual stack (mostly
+  non-resident), so a few thousand fit within a 1 GiB memory limit; size it
+  to the open-request count your workload needs, e.g. `2048` for ~1000
+  concurrent sleeping handlers. A malformed value fails fast at startup.
+  For more aggregate capacity, add replicas — the cap is per process.
+
 ## Authentication paths
 
 ### API tokens — bootstrap
