@@ -14,9 +14,34 @@ use wm_host::session::SessionStore;
 use wm_host::telemetry;
 use wm_host::{AppState, Runtime, Storage, router};
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+/// Entry point: build the multi-thread runtime explicitly so the blocking
+/// pool size is configurable. Handlers run via `spawn_blocking` and a
+/// sleeping handler (`host.sleep`) holds one blocking thread for its whole
+/// sleep, so `max_blocking_threads` caps concurrently open requests —
+/// tokio's default is 512 (2026-11-30 thread-cap writeup). Unset keeps the
+/// default; a malformed `WM_MAX_BLOCKING_THREADS` fails fast here.
+fn main() -> anyhow::Result<()> {
+    let max_blocking = match env::var("WM_MAX_BLOCKING_THREADS") {
+        Ok(raw) if !raw.trim().is_empty() => wm_host::parse_max_blocking_threads(&raw)
+            .map_err(|e| anyhow!("WM_MAX_BLOCKING_THREADS: {e}"))?,
+        _ => wm_host::DEFAULT_MAX_BLOCKING_THREADS,
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .max_blocking_threads(max_blocking)
+        .enable_all()
+        .build()
+        .context("build tokio runtime")?;
+    runtime.block_on(run(max_blocking))
+}
+
+async fn run(max_blocking: usize) -> anyhow::Result<()> {
     let mut telemetry_guard = telemetry::init()?;
+    // Logged here, not in main(): the global subscriber only exists after
+    // telemetry::init(), so an earlier tracing::info! would be dropped.
+    tracing::info!(
+        max_blocking_threads = max_blocking,
+        "tokio blocking pool size"
+    );
 
     let listen_addr = env::var("WM_LISTEN_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".into());
     let storage = build_storage()?;
