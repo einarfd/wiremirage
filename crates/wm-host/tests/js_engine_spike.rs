@@ -68,7 +68,7 @@ impl EngineState {
 }
 
 impl EngineHostTrait for EngineState {
-    fn get_source(&mut self) -> wasmtime::Result<String> {
+    async fn get_source(&mut self) -> wasmtime::Result<String> {
         Ok(self.source.clone())
     }
 }
@@ -79,18 +79,22 @@ impl StoreHost for EngineState {}
 // Streaming-response stub (ADR-0022) — the spike test doesn't exercise
 // streaming; it just needs the trait satisfied so the engine world links.
 impl ResponseStreamHost for EngineState {
-    fn start(&mut self, _status: u16, _headers: Vec<(String, String)>) -> wasmtime::Result<()> {
+    async fn start(
+        &mut self,
+        _status: u16,
+        _headers: Vec<(String, String)>,
+    ) -> wasmtime::Result<()> {
         Ok(())
     }
-    fn write_chunk(&mut self, _bytes: Vec<u8>) -> wasmtime::Result<bool> {
+    async fn write_chunk(&mut self, _bytes: Vec<u8>) -> wasmtime::Result<bool> {
         Ok(true)
     }
-    fn finish(&mut self) -> wasmtime::Result<()> {
+    async fn finish(&mut self) -> wasmtime::Result<()> {
         Ok(())
     }
 }
 impl CallbackHost for EngineState {
-    fn schedule(
+    async fn schedule(
         &mut self,
         _url: String,
         _method: String,
@@ -103,7 +107,7 @@ impl CallbackHost for EngineState {
     }
 }
 impl LogHost for EngineState {
-    fn emit(&mut self, level: LogLevel, message: String) -> wasmtime::Result<()> {
+    async fn emit(&mut self, level: LogLevel, message: String) -> wasmtime::Result<()> {
         self.logs
             .lock()
             .unwrap()
@@ -116,26 +120,26 @@ impl LogHost for EngineState {
 // (those have dedicated tests against the real host impl), it just
 // needs the trait to be satisfied so the engine world can link.
 impl ClockHost for EngineState {
-    fn sleep(&mut self, _ms: u64) -> wasmtime::Result<()> {
+    async fn sleep(&mut self, _ms: u64) -> wasmtime::Result<()> {
         Ok(())
     }
-    fn wall_time_ms(&mut self) -> wasmtime::Result<u64> {
+    async fn wall_time_ms(&mut self) -> wasmtime::Result<u64> {
         Ok(0)
     }
-    fn monotonic_ms(&mut self) -> wasmtime::Result<u64> {
+    async fn monotonic_ms(&mut self) -> wasmtime::Result<u64> {
         Ok(0)
     }
 }
 
 impl HostBucket for EngineState {
-    fn get(
+    async fn get(
         &mut self,
         self_: wasmtime::component::Resource<Bucket>,
         key: String,
     ) -> wasmtime::Result<Option<Vec<u8>>> {
         Ok(self.table.get_mut(&self_)?.get(&key)?)
     }
-    fn set(
+    async fn set(
         &mut self,
         self_: wasmtime::component::Resource<Bucket>,
         key: String,
@@ -143,14 +147,14 @@ impl HostBucket for EngineState {
     ) -> wasmtime::Result<()> {
         Ok(self.table.get_mut(&self_)?.set(&key, value)?)
     }
-    fn delete(
+    async fn delete(
         &mut self,
         self_: wasmtime::component::Resource<Bucket>,
         key: String,
     ) -> wasmtime::Result<()> {
         Ok(self.table.get_mut(&self_)?.delete(&key)?)
     }
-    fn incr(
+    async fn incr(
         &mut self,
         self_: wasmtime::component::Resource<Bucket>,
         key: String,
@@ -158,14 +162,14 @@ impl HostBucket for EngineState {
     ) -> wasmtime::Result<i64> {
         Ok(self.table.get_mut(&self_)?.incr(&key, by)?)
     }
-    fn list_keys(
+    async fn list_keys(
         &mut self,
         self_: wasmtime::component::Resource<Bucket>,
         prefix: Option<String>,
     ) -> wasmtime::Result<Vec<String>> {
         Ok(self.table.get_mut(&self_)?.list_keys(prefix.as_deref())?)
     }
-    fn list_push(
+    async fn list_push(
         &mut self,
         self_: wasmtime::component::Resource<Bucket>,
         key: String,
@@ -173,14 +177,14 @@ impl HostBucket for EngineState {
     ) -> wasmtime::Result<()> {
         Ok(self.table.get_mut(&self_)?.list_push(&key, value)?)
     }
-    fn list_pop(
+    async fn list_pop(
         &mut self,
         self_: wasmtime::component::Resource<Bucket>,
         key: String,
     ) -> wasmtime::Result<Option<Vec<u8>>> {
         Ok(self.table.get_mut(&self_)?.list_pop(&key)?)
     }
-    fn list_range(
+    async fn list_range(
         &mut self,
         self_: wasmtime::component::Resource<Bucket>,
         key: String,
@@ -189,14 +193,14 @@ impl HostBucket for EngineState {
     ) -> wasmtime::Result<Vec<Vec<u8>>> {
         Ok(self.table.get_mut(&self_)?.list_range(&key, start, stop)?)
     }
-    fn list_length(
+    async fn list_length(
         &mut self,
         self_: wasmtime::component::Resource<Bucket>,
         key: String,
     ) -> wasmtime::Result<u64> {
         Ok(self.table.get_mut(&self_)?.list_length(&key)?)
     }
-    fn hash_get(
+    async fn hash_get(
         &mut self,
         self_: wasmtime::component::Resource<Bucket>,
         key: String,
@@ -204,7 +208,7 @@ impl HostBucket for EngineState {
     ) -> wasmtime::Result<Option<Vec<u8>>> {
         Ok(self.table.get_mut(&self_)?.hash_get(&key, &field)?)
     }
-    fn hash_set(
+    async fn hash_set(
         &mut self,
         self_: wasmtime::component::Resource<Bucket>,
         key: String,
@@ -213,7 +217,7 @@ impl HostBucket for EngineState {
     ) -> wasmtime::Result<()> {
         Ok(self.table.get_mut(&self_)?.hash_set(&key, &field, value)?)
     }
-    fn hash_delete(
+    async fn hash_delete(
         &mut self,
         self_: wasmtime::component::Resource<Bucket>,
         key: String,
@@ -221,14 +225,14 @@ impl HostBucket for EngineState {
     ) -> wasmtime::Result<()> {
         Ok(self.table.get_mut(&self_)?.hash_delete(&key, &field)?)
     }
-    fn hash_keys(
+    async fn hash_keys(
         &mut self,
         self_: wasmtime::component::Resource<Bucket>,
         key: String,
     ) -> wasmtime::Result<Vec<String>> {
         Ok(self.table.get_mut(&self_)?.hash_keys(&key)?)
     }
-    fn set_add(
+    async fn set_add(
         &mut self,
         self_: wasmtime::component::Resource<Bucket>,
         key: String,
@@ -236,7 +240,7 @@ impl HostBucket for EngineState {
     ) -> wasmtime::Result<()> {
         Ok(self.table.get_mut(&self_)?.set_add(&key, &member)?)
     }
-    fn set_remove(
+    async fn set_remove(
         &mut self,
         self_: wasmtime::component::Resource<Bucket>,
         key: String,
@@ -244,7 +248,7 @@ impl HostBucket for EngineState {
     ) -> wasmtime::Result<()> {
         Ok(self.table.get_mut(&self_)?.set_remove(&key, &member)?)
     }
-    fn set_contains(
+    async fn set_contains(
         &mut self,
         self_: wasmtime::component::Resource<Bucket>,
         key: String,
@@ -252,7 +256,7 @@ impl HostBucket for EngineState {
     ) -> wasmtime::Result<bool> {
         Ok(self.table.get_mut(&self_)?.set_contains(&key, &member)?)
     }
-    fn drop(&mut self, rep: wasmtime::component::Resource<Bucket>) -> wasmtime::Result<()> {
+    async fn drop(&mut self, rep: wasmtime::component::Resource<Bucket>) -> wasmtime::Result<()> {
         let _ = self.table.delete(rep)?;
         Ok(())
     }
@@ -297,8 +301,8 @@ fn vendored_engine_path() -> Option<std::path::PathBuf> {
     if p.exists() { Some(p) } else { None }
 }
 
-#[test]
-fn js_engine_runs_user_handler_via_get_source_host_import() {
+#[tokio::test]
+async fn js_engine_runs_user_handler_via_get_source_host_import() {
     let Some((wasm_engine, component)) = cached_engine_component() else {
         // Vendored binary not present on this checkout; build.rs writes it.
         eprintln!(
@@ -333,8 +337,9 @@ fn js_engine_runs_user_handler_via_get_source_host_import() {
     let mut store = Store::new(&wasm_engine, state);
     prepare_store(&mut store);
 
-    let engine_world =
-        EngineWorld::instantiate(&mut store, &component, &linker).expect("instantiate js-engine");
+    let engine_world = EngineWorld::instantiate_async(&mut store, &component, &linker)
+        .await
+        .expect("instantiate js-engine");
 
     let req = WitRequest {
         method: "POST".into(),
@@ -347,6 +352,7 @@ fn js_engine_runs_user_handler_via_get_source_host_import() {
     };
     let response = engine_world
         .call_handle(&mut store, &req, route_handle, group_handle)
+        .await
         .expect("call handle");
 
     assert_eq!(response.status, 200);
@@ -360,8 +366,8 @@ fn js_engine_runs_user_handler_via_get_source_host_import() {
     assert!(content_type.starts_with("text/plain"));
 }
 
-#[test]
-fn js_engine_surfaces_handler_throw_as_500() {
+#[tokio::test]
+async fn js_engine_surfaces_handler_throw_as_500() {
     let Some((wasm_engine, component)) = cached_engine_component() else {
         // Vendored binary not present on this checkout; build.rs writes it.
         eprintln!(
@@ -388,7 +394,9 @@ fn js_engine_surfaces_handler_throw_as_500() {
     let g = state.push_bucket(group_bucket);
     let mut store = Store::new(&wasm_engine, state);
     prepare_store(&mut store);
-    let engine_world = EngineWorld::instantiate(&mut store, &component, &linker).expect("inst");
+    let engine_world = EngineWorld::instantiate_async(&mut store, &component, &linker)
+        .await
+        .expect("inst");
 
     let req = WitRequest {
         method: "GET".into(),
@@ -401,6 +409,7 @@ fn js_engine_surfaces_handler_throw_as_500() {
     };
     let response = engine_world
         .call_handle(&mut store, &req, r, g)
+        .await
         .expect("call");
     assert_eq!(response.status, 500);
     let body = String::from_utf8(response.body).expect("utf8");

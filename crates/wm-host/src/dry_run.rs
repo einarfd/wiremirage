@@ -385,7 +385,7 @@ async fn run_engine_in_snapshot(
     // Dry-run never fires real callbacks (no network side effects in a
     // test invocation), so callouts are always off here (ADR-0034).
     let run = async move {
-        let (engine_handle, mut store, handles) = match runtime
+        let (engine_world, mut store, handles) = match runtime
             .instantiate_engine_with_buckets(source, route_bucket, group_bucket, false)
             .await
         {
@@ -394,10 +394,10 @@ async fn run_engine_in_snapshot(
         };
         store.data_mut().set_response_stream_sink(head_tx, chunk_tx);
         let engine_req = crate::bindings::handler_request_to_engine(wit_request);
-        let result = engine_handle
-            .call_async(&mut store, (engine_req, handles.route, handles.group))
+        let result = engine_world
+            .call_handle(&mut store, &engine_req, handles.route, handles.group)
             .await
-            .map(|(resp,)| crate::bindings::engine_response_to_handler(resp));
+            .map(crate::bindings::engine_response_to_handler);
         let logs = store.data_mut().take_logs();
         match result {
             Ok(resp) => (Ok(resp), logs),

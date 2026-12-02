@@ -486,25 +486,27 @@ impl ClockHost for HostState {
 // engine-world adds `engine-host.get-source` on top.
 
 use crate::bindings::engine_bindings::wiremirage::handler::callback::Host as EngineCallbackHost;
+use crate::bindings::engine_bindings::wiremirage::handler::clock::Host as EngineClockHost;
 use crate::bindings::engine_bindings::wiremirage::handler::engine_host::Host as EngineHostHost;
 use crate::bindings::engine_bindings::wiremirage::handler::http::Host as EngineHttpHost;
 use crate::bindings::engine_bindings::wiremirage::handler::log::{
     Host as EngineLogHost, Level as EngineLogLevel,
 };
+use crate::bindings::engine_bindings::wiremirage::handler::response_stream::Host as EngineResponseStreamHost;
 use crate::bindings::engine_bindings::wiremirage::handler::store::{
     Host as EngineStoreHost, HostBucket as EngineHostBucket,
 };
 
+// ADR-0043: the engine-world bindings are generated with async imports
+// (`imports: { default: async | trappable }`), so every trait below has
+// async methods and the engine runs under async `call_handle`. The impls
+// make the blocking-capable imports suspend instead of pinning a worker
+// thread: `sleep` is `tokio::time::sleep`, `write-chunk` awaits channel
+// capacity, and store ops hand off to `spawn_blocking` (slice 2).
+
 impl EngineHttpHost for HostState {}
 impl EngineStoreHost for HostState {}
 
-// `response-stream` and `clock` on the engine world are wired manually
-// in `Runtime::attach_engine` (not via the generated `add_to_linker`)
-// because ADR-0043 slice 1 makes them async host imports: the engine
-// runs under `call_async`, so `write-chunk` awaits channel capacity and
-// `sleep` is `tokio::time::sleep` — neither can be a sync host fn on a
-// runtime worker thread. The methods below are what those closures
-// call.
 impl HostState {
     /// `response-stream.start`: first call wins. Send the head over the
     /// oneshot so the dispatch task can build the response head and
@@ -564,10 +566,39 @@ impl HostState {
             sink.chunks = None;
         }
     }
+
+    /// Clone the bucket behind a `store.bucket` resource out of the
+    /// resource table (ADR-0043 slice 2). The clone is cheap — in-memory
+    /// buckets share the `Arc<Mutex<MemStore>>`, Valkey clones start with
+    /// no held connection and check one out of the pool on first use —
+    /// and is what gets moved into the `spawn_blocking` handoff.
+    fn bucket_clone(&self, res: &Resource<Bucket>) -> Result<Bucket> {
+        Ok(self.table.get(res)?.clone())
+    }
+}
+
+/// ADR-0043 slice 2: run one blocking store op on the blocking pool.
+/// The engine path runs under async `call_handle` on a tokio worker
+/// thread, where a blocking Valkey round trip would stall every other
+/// task on that worker, so the caller clones the bucket out of the
+/// resource table and this hands it to `spawn_blocking` (the pool from
+/// #111 keeps the dial/PING off the hot path). Store errors trap the
+/// guest as before. A free fn rather than a method so the future
+/// doesn't capture `&HostState` (which isn't Sync because of the
+/// resource table) across the await.
+async fn store_op<T, F>(mut bucket: Bucket, f: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&mut Bucket) -> Result<T, crate::store::StoreError> + Send + 'static,
+{
+    let out = tokio::task::spawn_blocking(move || f(&mut bucket))
+        .await
+        .map_err(|e| wasmtime::Error::msg(format!("store op task failed: {e}")))?;
+    Ok(out?)
 }
 
 impl EngineLogHost for HostState {
-    fn emit(&mut self, level: EngineLogLevel, message: String) -> Result<()> {
+    async fn emit(&mut self, level: EngineLogLevel, message: String) -> Result<()> {
         let mapped = match level {
             EngineLogLevel::Debug => LogLevel::Debug,
             EngineLogLevel::Info => LogLevel::Info,
@@ -580,7 +611,7 @@ impl EngineLogHost for HostState {
 }
 
 impl EngineCallbackHost for HostState {
-    fn schedule(
+    async fn schedule(
         &mut self,
         url: String,
         method: String,
@@ -620,7 +651,7 @@ impl EngineCallbackHost for HostState {
 }
 
 impl EngineHostHost for HostState {
-    fn get_source(&mut self) -> Result<String> {
+    async fn get_source(&mut self) -> Result<String> {
         // `current_source` is set by `Runtime::instantiate_engine`
         // before this is reachable; a panic here would mean a
         // dispatch-path bug, not user error.
@@ -632,98 +663,154 @@ impl EngineHostHost for HostState {
 }
 
 impl EngineHostBucket for HostState {
-    fn get(&mut self, self_: Resource<Bucket>, key: String) -> Result<Option<Vec<u8>>> {
-        let b = self.table.get_mut(&self_)?;
-        b.get(&key).map_err(Into::into)
+    async fn get(&mut self, self_: Resource<Bucket>, key: String) -> Result<Option<Vec<u8>>> {
+        let bucket = self.bucket_clone(&self_)?;
+        store_op(bucket, move |b| b.get(&key)).await
     }
-    fn set(&mut self, self_: Resource<Bucket>, key: String, value: Vec<u8>) -> Result<()> {
-        let b = self.table.get_mut(&self_)?;
-        b.set(&key, value).map_err(Into::into)
+    async fn set(&mut self, self_: Resource<Bucket>, key: String, value: Vec<u8>) -> Result<()> {
+        let bucket = self.bucket_clone(&self_)?;
+        store_op(bucket, move |b| b.set(&key, value)).await
     }
-    fn delete(&mut self, self_: Resource<Bucket>, key: String) -> Result<()> {
-        let b = self.table.get_mut(&self_)?;
-        b.delete(&key).map_err(Into::into)
+    async fn delete(&mut self, self_: Resource<Bucket>, key: String) -> Result<()> {
+        let bucket = self.bucket_clone(&self_)?;
+        store_op(bucket, move |b| b.delete(&key)).await
     }
-    fn incr(&mut self, self_: Resource<Bucket>, key: String, by: i64) -> Result<i64> {
-        let b = self.table.get_mut(&self_)?;
-        b.incr(&key, by).map_err(Into::into)
+    async fn incr(&mut self, self_: Resource<Bucket>, key: String, by: i64) -> Result<i64> {
+        let bucket = self.bucket_clone(&self_)?;
+        store_op(bucket, move |b| b.incr(&key, by)).await
     }
-    fn list_keys(
+    async fn list_keys(
         &mut self,
         self_: Resource<Bucket>,
         prefix: Option<String>,
     ) -> Result<Vec<String>> {
-        let b = self.table.get_mut(&self_)?;
-        b.list_keys(prefix.as_deref()).map_err(Into::into)
+        let bucket = self.bucket_clone(&self_)?;
+        store_op(bucket, move |b| b.list_keys(prefix.as_deref())).await
     }
-    fn list_push(&mut self, self_: Resource<Bucket>, key: String, value: Vec<u8>) -> Result<()> {
-        let b = self.table.get_mut(&self_)?;
-        b.list_push(&key, value).map_err(Into::into)
+    async fn list_push(
+        &mut self,
+        self_: Resource<Bucket>,
+        key: String,
+        value: Vec<u8>,
+    ) -> Result<()> {
+        let bucket = self.bucket_clone(&self_)?;
+        store_op(bucket, move |b| b.list_push(&key, value)).await
     }
-    fn list_pop(&mut self, self_: Resource<Bucket>, key: String) -> Result<Option<Vec<u8>>> {
-        let b = self.table.get_mut(&self_)?;
-        b.list_pop(&key).map_err(Into::into)
+    async fn list_pop(&mut self, self_: Resource<Bucket>, key: String) -> Result<Option<Vec<u8>>> {
+        let bucket = self.bucket_clone(&self_)?;
+        store_op(bucket, move |b| b.list_pop(&key)).await
     }
-    fn list_range(
+    async fn list_range(
         &mut self,
         self_: Resource<Bucket>,
         key: String,
         start: i64,
         stop: i64,
     ) -> Result<Vec<Vec<u8>>> {
-        let b = self.table.get_mut(&self_)?;
-        b.list_range(&key, start, stop).map_err(Into::into)
+        let bucket = self.bucket_clone(&self_)?;
+        store_op(bucket, move |b| b.list_range(&key, start, stop)).await
     }
-    fn list_length(&mut self, self_: Resource<Bucket>, key: String) -> Result<u64> {
-        let b = self.table.get_mut(&self_)?;
-        b.list_length(&key).map_err(Into::into)
+    async fn list_length(&mut self, self_: Resource<Bucket>, key: String) -> Result<u64> {
+        let bucket = self.bucket_clone(&self_)?;
+        store_op(bucket, move |b| b.list_length(&key)).await
     }
-    fn hash_get(
+    async fn hash_get(
         &mut self,
         self_: Resource<Bucket>,
         key: String,
         field: String,
     ) -> Result<Option<Vec<u8>>> {
-        let b = self.table.get_mut(&self_)?;
-        b.hash_get(&key, &field).map_err(Into::into)
+        let bucket = self.bucket_clone(&self_)?;
+        store_op(bucket, move |b| b.hash_get(&key, &field)).await
     }
-    fn hash_set(
+    async fn hash_set(
         &mut self,
         self_: Resource<Bucket>,
         key: String,
         field: String,
         value: Vec<u8>,
     ) -> Result<()> {
-        let b = self.table.get_mut(&self_)?;
-        b.hash_set(&key, &field, value).map_err(Into::into)
+        let bucket = self.bucket_clone(&self_)?;
+        store_op(bucket, move |b| b.hash_set(&key, &field, value)).await
     }
-    fn hash_delete(&mut self, self_: Resource<Bucket>, key: String, field: String) -> Result<()> {
-        let b = self.table.get_mut(&self_)?;
-        b.hash_delete(&key, &field).map_err(Into::into)
+    async fn hash_delete(
+        &mut self,
+        self_: Resource<Bucket>,
+        key: String,
+        field: String,
+    ) -> Result<()> {
+        let bucket = self.bucket_clone(&self_)?;
+        store_op(bucket, move |b| b.hash_delete(&key, &field)).await
     }
-    fn hash_keys(&mut self, self_: Resource<Bucket>, key: String) -> Result<Vec<String>> {
-        let b = self.table.get_mut(&self_)?;
-        b.hash_keys(&key).map_err(Into::into)
+    async fn hash_keys(&mut self, self_: Resource<Bucket>, key: String) -> Result<Vec<String>> {
+        let bucket = self.bucket_clone(&self_)?;
+        store_op(bucket, move |b| b.hash_keys(&key)).await
     }
-    fn set_add(&mut self, self_: Resource<Bucket>, key: String, member: String) -> Result<()> {
-        let b = self.table.get_mut(&self_)?;
-        b.set_add(&key, &member).map_err(Into::into)
+    async fn set_add(
+        &mut self,
+        self_: Resource<Bucket>,
+        key: String,
+        member: String,
+    ) -> Result<()> {
+        let bucket = self.bucket_clone(&self_)?;
+        store_op(bucket, move |b| b.set_add(&key, &member)).await
     }
-    fn set_remove(&mut self, self_: Resource<Bucket>, key: String, member: String) -> Result<()> {
-        let b = self.table.get_mut(&self_)?;
-        b.set_remove(&key, &member).map_err(Into::into)
+    async fn set_remove(
+        &mut self,
+        self_: Resource<Bucket>,
+        key: String,
+        member: String,
+    ) -> Result<()> {
+        let bucket = self.bucket_clone(&self_)?;
+        store_op(bucket, move |b| b.set_remove(&key, &member)).await
     }
-    fn set_contains(
+    async fn set_contains(
         &mut self,
         self_: Resource<Bucket>,
         key: String,
         member: String,
     ) -> Result<bool> {
-        let b = self.table.get_mut(&self_)?;
-        b.set_contains(&key, &member).map_err(Into::into)
+        let bucket = self.bucket_clone(&self_)?;
+        store_op(bucket, move |b| b.set_contains(&key, &member)).await
     }
-    fn drop(&mut self, rep: Resource<Bucket>) -> Result<()> {
+    async fn drop(&mut self, rep: Resource<Bucket>) -> Result<()> {
         let _ = self.table.delete(rep)?;
+        Ok(())
+    }
+}
+
+// ADR-0043 slice 1: `clock.sleep` suspends on `tokio::time::sleep`. The
+// MAX_SLEEP_MS clamp stays — the epoch interrupter cannot trap a
+// suspended wasm, so the clamp is what bounds a single sleep.
+impl EngineClockHost for HostState {
+    async fn sleep(&mut self, ms: u64) -> Result<()> {
+        let dur = Duration::from_millis(ms.min(MAX_SLEEP_MS));
+        if !dur.is_zero() {
+            tokio::time::sleep(dur).await;
+        }
+        Ok(())
+    }
+    async fn wall_time_ms(&mut self) -> Result<u64> {
+        Ok(wall_now_ms())
+    }
+    async fn monotonic_ms(&mut self) -> Result<u64> {
+        Ok(monotonic_now_ms())
+    }
+}
+
+// ADR-0043 slice 1: `write-chunk` awaits channel capacity (a sync
+// `blocking_send` would panic on a runtime worker thread); `start` and
+// `finish` are non-blocking and just call the inherent helpers.
+impl EngineResponseStreamHost for HostState {
+    async fn start(&mut self, status: u16, headers: Vec<(String, String)>) -> Result<()> {
+        self.stream_start(status, headers);
+        Ok(())
+    }
+    async fn write_chunk(&mut self, bytes: Vec<u8>) -> Result<bool> {
+        Ok(self.stream_write_chunk(bytes).await)
+    }
+    async fn finish(&mut self) -> Result<()> {
+        self.stream_finish();
         Ok(())
     }
 }

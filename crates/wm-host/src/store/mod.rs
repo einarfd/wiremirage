@@ -301,7 +301,11 @@ impl Storage {
 // -- Bucket -------------------------------------------------------------------
 
 /// Per-request handle on a scoped slice of the backing store. Maps to the
-/// `bucket` resource in the WIT contract.
+/// `bucket` resource in the WIT contract. `Clone` (ADR-0043 slice 2): the
+/// async engine host fns clone the bucket out of the resource table and hand
+/// the clone to a `spawn_blocking` task, so the blocking Valkey I/O runs on
+/// the blocking pool instead of a tokio worker thread.
+#[derive(Clone)]
 pub enum Bucket {
     InMemory {
         store: Arc<Mutex<MemStore>>,
@@ -316,6 +320,19 @@ pub struct ValkeyBucket {
     conn: Option<redis::Connection>,
     prefix: String,
     pool: Arc<ConnPool>,
+}
+
+/// A cloned bucket starts with no held connection — its first op checks one
+/// out of the shared pool (and its `Drop` returns it), so clones never share
+/// a `redis::Connection` across threads.
+impl Clone for ValkeyBucket {
+    fn clone(&self) -> Self {
+        Self {
+            conn: None,
+            prefix: self.prefix.clone(),
+            pool: self.pool.clone(),
+        }
+    }
 }
 
 impl ValkeyBucket {
