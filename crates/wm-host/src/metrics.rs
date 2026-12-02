@@ -335,20 +335,19 @@ impl Drop for InternalInFlightGuard {
 }
 
 /// Classify a handler error into one of the trap-reason buckets the ADR
-/// catalog allows: `fuel` / `epoch` / `memory` / `other`. Cheap
-/// substring match on the formatted error — slice 1 doesn't try to
-/// downcast `wasmtime::Trap` directly; the wasmtime error strings carry
-/// the limit name reliably enough for operator-side bucketing.
+/// catalog allows: `fuel` / `epoch` / `memory` / `other` for genuine wasm
+/// traps, plus `host_error` for errors that never were traps (store
+/// backend failures, task join failures). Classification downcasts to
+/// `wasmtime::Trap` directly — substring matching the formatted error
+/// mislabels host errors whose text happens to contain "memory" (e.g. a
+/// Valkey maxmemory OOM) as a handler memory-budget fault (#124).
 pub fn classify_trap(error: &wasmtime::Error) -> &'static str {
-    let msg = format!("{error:#}").to_ascii_lowercase();
-    if msg.contains("fuel") {
-        "fuel"
-    } else if msg.contains("epoch") || msg.contains("interrupt") {
-        "epoch"
-    } else if msg.contains("memory") || msg.contains("allocation") {
-        "memory"
-    } else {
-        "other"
+    match error.downcast_ref::<wasmtime::Trap>() {
+        Some(wasmtime::Trap::OutOfFuel) => "fuel",
+        Some(wasmtime::Trap::Interrupt) => "epoch",
+        Some(wasmtime::Trap::AllocationTooLarge | wasmtime::Trap::MemoryOutOfBounds) => "memory",
+        Some(_) => "other",
+        None => "host_error",
     }
 }
 
@@ -356,31 +355,45 @@ pub fn classify_trap(error: &wasmtime::Error) -> &'static str {
 mod tests {
     use super::*;
 
-    // Each classify-by-substring case is its own test so failures point
-    // at the exact pattern that didn't match — debugger-friendly when
-    // the wasmtime error format changes between minor versions.
+    // Each bucket is its own test so failures point at the exact variant
+    // that misclassified. Traps are constructed as real `wasmtime::Trap`
+    // values, not message strings — a message-only error must NOT
+    // classify as a trap (#124).
 
     #[test]
     fn classify_trap_fuel() {
-        let e = wasmtime::Error::msg("all fuel consumed by wasm");
+        let e = wasmtime::Error::new(wasmtime::Trap::OutOfFuel);
         assert_eq!(classify_trap(&e), "fuel");
     }
 
     #[test]
     fn classify_trap_epoch() {
-        let e = wasmtime::Error::msg("wasm trap: interrupt");
+        let e = wasmtime::Error::new(wasmtime::Trap::Interrupt);
         assert_eq!(classify_trap(&e), "epoch");
     }
 
     #[test]
     fn classify_trap_memory() {
-        let e = wasmtime::Error::msg("memory minimum size of N pages exceeds allocation");
+        let e = wasmtime::Error::new(wasmtime::Trap::AllocationTooLarge);
+        assert_eq!(classify_trap(&e), "memory");
+        let e = wasmtime::Error::new(wasmtime::Trap::MemoryOutOfBounds);
         assert_eq!(classify_trap(&e), "memory");
     }
 
     #[test]
     fn classify_trap_other() {
-        let e = wasmtime::Error::msg("unreachable code executed");
+        let e = wasmtime::Error::new(wasmtime::Trap::UnreachableCodeReached);
         assert_eq!(classify_trap(&e), "other");
+    }
+
+    #[test]
+    fn classify_host_error_containing_memory_is_not_a_memory_trap() {
+        // A Valkey maxmemory OOM arrives as a host-side backend error
+        // whose text contains "memory"; it must bucket as host_error,
+        // not "memory" (#124).
+        let e = wasmtime::Error::msg(
+            "storage backend error: BACKEND: \"OOM\": command not allowed when used memory > 'maxmemory'",
+        );
+        assert_eq!(classify_trap(&e), "host_error");
     }
 }
