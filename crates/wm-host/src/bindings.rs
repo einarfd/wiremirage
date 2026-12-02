@@ -31,13 +31,22 @@ pub mod engine_bindings {
     // below. Sharing the Bucket resource via `with` IS load-bearing
     // though — both worlds must use the same resource-table backing
     // type so the host can push one bucket and pass it to either.
+    //
+    // ADR-0043: the engine world's imports are generated async
+    // (`async | trappable`) and its `handle` export async, so the
+    // host drives it with `instantiate_async` / async `call_handle`
+    // and host fns may suspend (tokio sleep, spawn_blocking store
+    // handoffs, awaited stream sends) instead of pinning a thread.
+    // The user-facing `handler` world above stays sync — per-route
+    // components keep running on `spawn_blocking`.
     wasmtime::component::bindgen!({
         path: "../../wit",
         world: "engine",
         with: {
             "wiremirage:handler/store.bucket": crate::store::Bucket,
         },
-        imports: { default: trappable },
+        imports: { default: async | trappable },
+        exports: { default: async },
     });
 }
 

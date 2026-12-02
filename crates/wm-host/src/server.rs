@@ -976,7 +976,7 @@ async fn dispatch_inner(state: AppState, req: Request) -> anyhow::Result<Respons
                     .instantiate_engine(&group_id, &route_id, source, callouts_allowed)
                     .instrument(instantiate_span)
                     .await;
-                let (engine_handle, mut store, handles) = match instantiated {
+                let (engine_world, mut store, handles) = match instantiated {
                     Ok(t) => t,
                     Err(e) => {
                         return (
@@ -995,11 +995,11 @@ async fn dispatch_inner(state: AppState, req: Request) -> anyhow::Result<Respons
                 // head + chunks back to the dispatch task while it runs.
                 store.data_mut().set_response_stream_sink(head_tx, chunk_tx);
                 let engine_req = crate::bindings::handler_request_to_engine(wit_request);
-                let result = engine_handle
-                    .call_async(&mut store, (engine_req, handles.route, handles.group))
+                let result = engine_world
+                    .call_handle(&mut store, &engine_req, handles.route, handles.group)
                     .instrument(call_span)
                     .await
-                    .map(|(resp,)| crate::bindings::engine_response_to_handler(resp));
+                    .map(crate::bindings::engine_response_to_handler);
                 // Capture streaming stats before the store drops (ADR-0022
                 // slice 2) so the deferred journal task can record them.
                 let stream_summary =

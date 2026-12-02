@@ -7,6 +7,7 @@ use wasmtime::component::{Component, HasSelf, Linker};
 use wasmtime::{Config, Engine, Result, Store};
 
 use crate::bindings::Handler;
+use crate::bindings::engine_bindings::Engine as EngineWorld;
 use crate::host_state::{HandlerLimits, HostState};
 use crate::store::{Bucket, Storage};
 
@@ -299,83 +300,17 @@ impl Runtime {
     }
 
     fn attach_engine(&mut self, component: Component) {
+        // ADR-0043: the engine-world bindings are generated async
+        // (`imports: { default: async | trappable }`, `exports: { default:
+        // async }`), so one generated `add_to_linker` wires every import —
+        // `clock.sleep` suspends on tokio, `write-chunk` awaits the channel,
+        // and store ops hand off to `spawn_blocking` (see the trait impls
+        // in host_state.rs). The engine is driven via `instantiate_async`
+        // and the async `call_handle`.
         use crate::bindings::engine_bindings as eb;
         let mut linker: Linker<HostState> = Linker::new(&self.engine);
-        // ADR-0043 slice 1: `clock.sleep` is an async host import
-        // (tokio::time::sleep), so a sleeping handler suspends instead of
-        // pinning a blocking thread. Every other engine-world import keeps
-        // the generated sync wiring (they are short; wasmtime runs sync
-        // host fns inline when the call is driven by call_async).
-        eb::wiremirage::handler::store::add_to_linker::<_, HasSelf<HostState>>(&mut linker, |s| s)
-            .expect("engine store linker");
-        eb::wiremirage::handler::log::add_to_linker::<_, HasSelf<HostState>>(&mut linker, |s| s)
-            .expect("engine log linker");
-        eb::wiremirage::handler::engine_host::add_to_linker::<_, HasSelf<HostState>>(
-            &mut linker,
-            |s| s,
-        )
-        .expect("engine-host linker");
-        eb::wiremirage::handler::callback::add_to_linker::<_, HasSelf<HostState>>(
-            &mut linker,
-            |s| s,
-        )
-        .expect("callback linker");
-        let mut clock = linker
-            .instance("wiremirage:handler/clock@0.1.0")
-            .expect("clock instance");
-        clock
-            .func_wrap("wall-time-ms", |_s, ()| {
-                Ok((crate::host_state::wall_now_ms(),))
-            })
-            .expect("wall-time-ms");
-        clock
-            .func_wrap("monotonic-ms", |_s, ()| {
-                Ok((crate::host_state::monotonic_now_ms(),))
-            })
-            .expect("monotonic-ms");
-        clock
-            .func_wrap_async("sleep", |_s, (ms,): (u64,)| {
-                Box::new(async move {
-                    // Same MAX_SLEEP_MS clamp as the sync path: the epoch
-                    // interrupter cannot trap a suspended wasm, so the
-                    // clamp is what bounds a single sleep.
-                    let dur =
-                        std::time::Duration::from_millis(ms.min(crate::host_state::MAX_SLEEP_MS));
-                    if !dur.is_zero() {
-                        tokio::time::sleep(dur).await;
-                    }
-                    Ok(())
-                })
-            })
-            .expect("sleep");
-        // response-stream is wired manually too: `write-chunk` must be
-        // an async host import (ADR-0043 slice 1) — the engine runs under
-        // `call_async` on a runtime worker thread, where the sync
-        // `blocking_send` would panic. `start`/`finish` are sync: the
-        // oneshot send is non-blocking and finish just drops the sender.
-        let mut rs = linker
-            .instance("wiremirage:handler/response-stream@0.1.0")
-            .expect("response-stream instance");
-        rs.func_wrap(
-            "start",
-            |mut ctx, (status, headers): (u16, Vec<(String, String)>)| {
-                ctx.data_mut().stream_start(status, headers);
-                Ok(())
-            },
-        )
-        .expect("start");
-        rs.func_wrap_async("write-chunk", |mut ctx, (bytes,): (Vec<u8>,)| {
-            Box::new(async move {
-                let ok = ctx.data_mut().stream_write_chunk(bytes).await;
-                Ok((ok,))
-            })
-        })
-        .expect("write-chunk");
-        rs.func_wrap("finish", |mut ctx, ()| {
-            ctx.data_mut().stream_finish();
-            Ok(())
-        })
-        .expect("finish");
+        eb::Engine::add_to_linker::<_, HasSelf<HostState>>(&mut linker, |s| s)
+            .expect("engine linker");
         self.js_engine = Some(JsEngine {
             component: Arc::new(component),
             linker,
@@ -500,19 +435,19 @@ impl Runtime {
     }
 
     /// Instantiate the shared JS engine for `(group, route)` with
-    /// `source` as the per-request handler bytes. Async (ADR-0043 slice 1):
-    /// `instantiate_async` + `call_async`, so a handler that awaits an async
-    /// host import (e.g. `host.sleep`) suspends instead of pinning a
-    /// blocking thread. Returns the typed `handle` export, the wasmtime
-    /// store, and the bucket resources. Errors out if `with_js_engine`
-    /// hasn't been called yet.
+    /// `source` as the per-request handler bytes. Async (ADR-0043):
+    /// `instantiate_async` + async `call_handle`, so a handler that awaits
+    /// an async host import (`host.sleep`, store ops, `write-chunk`)
+    /// suspends instead of pinning a thread. Returns the engine-world
+    /// handle, the wasmtime store, and the bucket resources. Errors out
+    /// if `with_js_engine` hasn't been called yet.
     pub async fn instantiate_engine(
         &self,
         group_ulid: &str,
         route_ulid: &str,
         source: String,
         callouts_allowed: bool,
-    ) -> Result<(EngineHandle, Store<HostState>, BucketHandles)> {
+    ) -> Result<(EngineWorld, Store<HostState>, BucketHandles)> {
         let route_bucket = self
             .storage
             .route_bucket(group_ulid, route_ulid)
@@ -531,7 +466,7 @@ impl Runtime {
         route_bucket: Bucket,
         group_bucket: Bucket,
         callouts_allowed: bool,
-    ) -> Result<(EngineHandle, Store<HostState>, BucketHandles)> {
+    ) -> Result<(EngineWorld, Store<HostState>, BucketHandles)> {
         let Some(engine) = &self.js_engine else {
             return Err(wasmtime::Error::msg(
                 "shared JS engine not configured (call Runtime::with_js_engine on startup)",
@@ -567,27 +502,11 @@ impl Runtime {
 
         let route = store.data_mut().push_bucket(route_bucket)?;
         let group = store.data_mut().push_bucket(group_bucket)?;
-        let instance = engine
-            .linker
-            .instantiate_async(&mut store, &engine.component)
-            .await?;
-        let func = instance
-            .get_func(&mut store, "handle")
-            .ok_or_else(|| wasmtime::Error::msg("engine component exports no `handle`"))?;
-        let handle = func.typed::<EngineHandleParams, (EngineResponse,)>(&store)?;
-        Ok((handle, store, BucketHandles { route, group }))
+        let engine_world =
+            EngineWorld::instantiate_async(&mut store, &engine.component, &engine.linker).await?;
+        Ok((engine_world, store, BucketHandles { route, group }))
     }
 }
-
-/// The engine world's `handle` export signature, for `typed()` +
-/// `call_async` (ADR-0043 slice 1).
-pub type EngineHandleParams = (
-    crate::bindings::engine_bindings::wiremirage::handler::http::Request,
-    wasmtime::component::Resource<Bucket>,
-    wasmtime::component::Resource<Bucket>,
-);
-pub type EngineResponse = crate::bindings::engine_bindings::wiremirage::handler::http::Response;
-pub type EngineHandle = wasmtime::component::TypedFunc<EngineHandleParams, (EngineResponse,)>;
 
 /// Resource handles returned alongside an instantiated `Handler` so the
 /// caller can pass them as the `route-store` / `group-store` arguments to

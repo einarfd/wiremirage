@@ -1106,3 +1106,77 @@ fn concurrent_host_sleeps_do_not_consume_blocking_threads() {
         );
     });
 }
+
+/// ADR-0043 slice 2: engine store ops hand off to `spawn_blocking`, so a
+/// store-heavy handler doesn't stall tokio worker threads under async
+/// `call_handle`. Correctness + concurrency pin: on a runtime capped at 8
+/// blocking threads, 60 concurrent handlers each doing 10 `incr` ops plus
+/// a 100 ms `host.sleep` must all return 200 and land every increment
+/// (final counter == 600). The slice-1 sync-store model would run the ops
+/// on the 8 workers; the handoff keeps them on the blocking pool while
+/// sleeps suspend.
+#[test]
+fn concurrent_store_ops_hand_off_to_the_blocking_pool() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .max_blocking_threads(8)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    rt.block_on(async {
+        let source = r#"
+            function handle(req, route, group) {
+              let n = 0n;
+              for (let i = 0; i < 10; i++) {
+                n = route.incr("hits", 1n);
+              }
+              host.sleep(100);
+              return {
+                status: 200,
+                headers: [["content-type", "text/plain; charset=utf-8"]],
+                body: new TextEncoder().encode("hits=" + n.toString()),
+              };
+            }
+        "#;
+        let Some((addr, group, server)) = start_with_js_route(source).await else {
+            eprintln!("skipping: vendored js-engine.wasm not present");
+            return;
+        };
+
+        let client = reqwest::Client::new();
+        let started = std::time::Instant::now();
+        let mut requests = Vec::new();
+        for _ in 0..60 {
+            requests.push(
+                client
+                    .post(format!("http://{addr}/v1/echo"))
+                    .header(reqwest::header::HOST, format!("{group}.localhost"))
+                    .body("{}")
+                    .send(),
+            );
+        }
+        let responses = futures::future::join_all(requests).await;
+        let elapsed = started.elapsed();
+        server.abort();
+
+        let mut max_hits = 0u64;
+        for resp in responses {
+            let resp = resp.expect("send");
+            assert_eq!(resp.status(), 200);
+            let body = resp.text().await.expect("body");
+            let hits = body
+                .strip_prefix("hits=")
+                .and_then(|v| v.parse::<u64>().ok())
+                .expect("hits=N body");
+            max_hits = max_hits.max(hits);
+        }
+        assert_eq!(
+            max_hits, 600,
+            "all 60x10 increments must land (last writer saw {max_hits})"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(3),
+            "60 concurrent handlers (10 store ops + 100ms sleep each) took {elapsed:?} \
+             on 8 blocking threads — the ops should hand off, not pin workers"
+        );
+    });
+}
