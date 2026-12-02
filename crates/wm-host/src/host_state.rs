@@ -25,7 +25,7 @@ static PROCESS_START: OnceLock<Instant> = OnceLock::new();
 /// the host import the wasm is paused and can't be trapped. The
 /// clamp keeps a single tokio worker from being blocked longer than
 /// the engine's outer deadline would ever allow.
-const MAX_SLEEP_MS: u64 = 30_000;
+pub(crate) const MAX_SLEEP_MS: u64 = 30_000;
 
 /// Wasmtime `ResourceLimiter` impl that caps linear-memory growth and
 /// records the peak byte count for the journal entry. Lives inside
@@ -448,12 +448,12 @@ fn do_sleep(ms: u64) {
     }
 }
 
-fn monotonic_now_ms() -> u64 {
+pub(crate) fn monotonic_now_ms() -> u64 {
     let start = PROCESS_START.get_or_init(Instant::now);
     start.elapsed().as_millis() as u64
 }
 
-fn wall_now_ms() -> u64 {
+pub(crate) fn wall_now_ms() -> u64 {
     // `chrono::Utc::now().timestamp_millis()` is signed; in practice
     // it's far from 0 or i64::MAX, but the cast handles the edge by
     // clamping pre-1970 values to 0.
@@ -486,13 +486,11 @@ impl ClockHost for HostState {
 // engine-world adds `engine-host.get-source` on top.
 
 use crate::bindings::engine_bindings::wiremirage::handler::callback::Host as EngineCallbackHost;
-use crate::bindings::engine_bindings::wiremirage::handler::clock::Host as EngineClockHost;
 use crate::bindings::engine_bindings::wiremirage::handler::engine_host::Host as EngineHostHost;
 use crate::bindings::engine_bindings::wiremirage::handler::http::Host as EngineHttpHost;
 use crate::bindings::engine_bindings::wiremirage::handler::log::{
     Host as EngineLogHost, Level as EngineLogLevel,
 };
-use crate::bindings::engine_bindings::wiremirage::handler::response_stream::Host as EngineResponseStreamHost;
 use crate::bindings::engine_bindings::wiremirage::handler::store::{
     Host as EngineStoreHost, HostBucket as EngineHostBucket,
 };
@@ -500,12 +498,19 @@ use crate::bindings::engine_bindings::wiremirage::handler::store::{
 impl EngineHttpHost for HostState {}
 impl EngineStoreHost for HostState {}
 
-impl EngineResponseStreamHost for HostState {
-    fn start(&mut self, status: u16, headers: Vec<(String, String)>) -> Result<()> {
-        // First `start` wins. Send the head over the oneshot so the
-        // dispatch task can build the response head and begin
-        // streaming. If the sink isn't wired (e.g. dry-run) or `start`
-        // was already called, this is a no-op.
+// `response-stream` and `clock` on the engine world are wired manually
+// in `Runtime::attach_engine` (not via the generated `add_to_linker`)
+// because ADR-0043 slice 1 makes them async host imports: the engine
+// runs under `call_async`, so `write-chunk` awaits channel capacity and
+// `sleep` is `tokio::time::sleep` — neither can be a sync host fn on a
+// runtime worker thread. The methods below are what those closures
+// call.
+impl HostState {
+    /// `response-stream.start`: first call wins. Send the head over the
+    /// oneshot so the dispatch task can build the response head and
+    /// begin streaming. If the sink isn't wired (e.g. dry-run) or
+    /// `start` was already called, this is a no-op.
+    pub fn stream_start(&mut self, status: u16, headers: Vec<(String, String)>) {
         if let Some(sink) = self.stream.as_mut()
             && let Some(head) = sink.head.take()
         {
@@ -514,61 +519,50 @@ impl EngineResponseStreamHost for HostState {
             // Receiver dropped (client already gone) → nothing to do.
             let _ = head.send(StreamHead { status, headers });
         }
-        Ok(())
     }
 
-    fn write_chunk(&mut self, bytes: Vec<u8>) -> Result<bool> {
-        // Require `start` first: until the head is sent the dispatch
-        // task hasn't begun draining the chunk channel, so a blocking
-        // send here could fill the buffer and deadlock. The shim's
-        // `host.responseStream` always calls `start` before handing
-        // back the writer, so this only guards misuse of the raw imports.
+    /// `response-stream.write-chunk`, async (ADR-0043 slice 1): the
+    /// engine path runs under `call_async` on a runtime worker thread,
+    /// where `blocking_send` would panic, so backpressure is
+    /// `Sender::send().await`. Require `start` first: until the head is
+    /// sent the dispatch task hasn't begun draining the chunk channel,
+    /// so a send here could fill the buffer and deadlock. An error
+    /// means the receiver was dropped: the client disconnected, so
+    /// report false and let the handler stop early.
+    pub async fn stream_write_chunk(&mut self, bytes: Vec<u8>) -> bool {
         let Some(sink) = self.stream.as_mut() else {
-            return Ok(false);
+            return false;
         };
         if !sink.started {
-            return Ok(false);
+            return false;
         }
-        let Some(tx) = sink.chunks.as_ref() else {
-            return Ok(false);
+        let Some(tx) = sink.chunks.clone() else {
+            return false;
         };
         let len = bytes.len() as u64;
-        // `blocking_send` parks this (spawn_blocking) thread when the
-        // channel is full — that's the backpressure. An error means the
-        // receiver was dropped: the client disconnected, so report
-        // false and let the handler stop early.
-        match tx.blocking_send(bytes) {
+        match tx.send(bytes).await {
             Ok(()) => {
-                sink.chunk_count += 1;
-                sink.byte_count += len;
-                Ok(true)
+                if let Some(sink) = self.stream.as_mut() {
+                    sink.chunk_count += 1;
+                    sink.byte_count += len;
+                }
+                true
             }
             Err(_) => {
-                sink.client_disconnected = true;
-                Ok(false)
+                if let Some(sink) = self.stream.as_mut() {
+                    sink.client_disconnected = true;
+                }
+                false
             }
         }
     }
 
-    fn finish(&mut self) -> Result<()> {
-        // Drop the sender so the body stream sees end-of-stream.
+    /// `response-stream.finish`: drop the sender so the body stream
+    /// sees end-of-stream.
+    pub fn stream_finish(&mut self) {
         if let Some(sink) = self.stream.as_mut() {
             sink.chunks = None;
         }
-        Ok(())
-    }
-}
-
-impl EngineClockHost for HostState {
-    fn sleep(&mut self, ms: u64) -> Result<()> {
-        do_sleep(ms);
-        Ok(())
-    }
-    fn wall_time_ms(&mut self) -> Result<u64> {
-        Ok(wall_now_ms())
-    }
-    fn monotonic_ms(&mut self) -> Result<u64> {
-        Ok(monotonic_now_ms())
     }
 }
 

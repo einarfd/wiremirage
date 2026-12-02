@@ -380,47 +380,42 @@ async fn run_engine_in_snapshot(
     let (head_tx, mut head_rx) = tokio::sync::oneshot::channel::<crate::host_state::StreamHead>();
     let (chunk_tx, mut chunk_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
 
-    let handle = tokio::task::spawn_blocking(move || {
-        // Dry-run never fires real callbacks (no network side effects in a
-        // test invocation), so callouts are always off here (ADR-0034).
-        let (engine_world, mut store, handles) = match runtime.instantiate_engine_with_buckets(
-            source,
-            route_bucket,
-            group_bucket,
-            false,
-        ) {
+    // ADR-0043 slice 1: the engine path runs via `call_async` (here inline
+    // in this async fn rather than spawned — dry-run is single-shot).
+    // Dry-run never fires real callbacks (no network side effects in a
+    // test invocation), so callouts are always off here (ADR-0034).
+    let run = async move {
+        let (engine_handle, mut store, handles) = match runtime
+            .instantiate_engine_with_buckets(source, route_bucket, group_bucket, false)
+            .await
+        {
             Ok(t) => t,
             Err(e) => return (Err(format!("{e:#}")), Vec::new()),
         };
         store.data_mut().set_response_stream_sink(head_tx, chunk_tx);
         let engine_req = crate::bindings::handler_request_to_engine(wit_request);
-        let result = engine_world
-            .call_handle(&mut store, &engine_req, handles.route, handles.group)
-            .map(crate::bindings::engine_response_to_handler);
+        let result = engine_handle
+            .call_async(&mut store, (engine_req, handles.route, handles.group))
+            .await
+            .map(|(resp,)| crate::bindings::engine_response_to_handler(resp));
         let logs = store.data_mut().take_logs();
         match result {
             Ok(resp) => (Ok(resp), logs),
             Err(e) => (Err(format!("{e:#}")), logs),
         }
-    });
+    };
 
     // Drain streamed chunks concurrently with the handler so its
-    // `write-chunk` blocking-sends never wedge on a full channel.
-    let mut streamed_body = Vec::new();
-    while let Some(chunk) = chunk_rx.recv().await {
-        streamed_body.extend_from_slice(&chunk);
-    }
-
-    let (result, logs) = match handle.await {
-        Ok(t) => t,
-        Err(join_err) => {
-            return Err(RunFail {
-                message: format!("dry-run task join error: {join_err}"),
-                logs: Vec::new(),
-                snapshot_keys,
-            });
+    // `write-chunk` sends never wedge on a full channel.
+    let drain = async move {
+        let mut streamed_body = Vec::new();
+        while let Some(chunk) = chunk_rx.recv().await {
+            streamed_body.extend_from_slice(&chunk);
         }
+        streamed_body
     };
+
+    let ((result, logs), streamed_body) = tokio::join!(run, drain);
 
     match result {
         Ok(wit_resp) => {

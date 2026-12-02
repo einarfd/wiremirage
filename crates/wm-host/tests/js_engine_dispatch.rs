@@ -1043,3 +1043,66 @@ async fn documented_export_forms_dispatch_as_javascript() {
         assert_eq!(text, "ok", "source {source:?}");
     }
 }
+
+// -- ADR-0043 slice 1: async host imports / call_async -----------------------
+
+/// Regression test for the thread-cap collapse (2026-11-30 writeup):
+/// with the engine dispatched via `spawn_blocking`, N concurrent
+/// `host.sleep(200)` handlers pin N blocking threads and throughput
+/// collapses at `WM_MAX_BLOCKING_THREADS`. With ADR-0043 slice 1 the
+/// engine runs under `call_async` and `host.sleep` is an async host
+/// import, so sleeping handlers hold no blocking thread: on a runtime
+/// capped at 8 blocking threads, 100 concurrent 200 ms sleeps must
+/// finish in well under the 2.5 s the blocking model needs
+/// (100 x 200 ms / 8 threads).
+#[test]
+fn concurrent_host_sleeps_do_not_consume_blocking_threads() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .max_blocking_threads(8)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    rt.block_on(async {
+        let source = r#"
+            function handle(req, route, group) {
+              host.sleep(200);
+              return {
+                status: 200,
+                headers: [["content-type", "text/plain; charset=utf-8"]],
+                body: new TextEncoder().encode("slept"),
+              };
+            }
+        "#;
+        let Some((addr, group, server)) = start_with_js_route(source).await else {
+            eprintln!("skipping: vendored js-engine.wasm not present");
+            return;
+        };
+
+        let client = reqwest::Client::new();
+        let started = std::time::Instant::now();
+        let mut requests = Vec::new();
+        for _ in 0..100 {
+            requests.push(
+                client
+                    .post(format!("http://{addr}/v1/echo"))
+                    .header(reqwest::header::HOST, format!("{group}.localhost"))
+                    .body("{}")
+                    .send(),
+            );
+        }
+        let responses = futures::future::join_all(requests).await;
+        let elapsed = started.elapsed();
+        server.abort();
+
+        for resp in &responses {
+            let resp = resp.as_ref().expect("send");
+            assert_eq!(resp.status(), 200);
+        }
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "100 concurrent 200ms sleeps took {elapsed:?} on 8 blocking threads; \
+             the sync dispatch model needs >= 2.5s, so this means host.sleep \
+             is no longer an async import (ADR-0043 slice 1 regression)"
+        );
+    });
+}

@@ -927,47 +927,56 @@ async fn dispatch_inner(state: AppState, req: Request) -> anyhow::Result<Respons
             .map(|g| g.callout_enabled)
             .unwrap_or(false);
 
-    // spawn_blocking moves out of the async task's tracing context, so
-    // capture the current span and re-enter it inside the closure to
-    // keep the wasmtime spans children of the dispatch span. The
-    // closure returns BOTH the call result and any captured handler
-    // logs — we want the logs in the journal even when the handler
-    // traps, so propagating an Err the usual way would lose them.
+    // The spawned task moves out of the async task's tracing context, so
+    // capture the current span and re-enter it inside the task to keep
+    // the wasmtime spans children of the dispatch span. The task
+    // returns BOTH the call result and any captured handler logs — we
+    // want the logs in the journal even when the handler traps, so
+    // propagating an Err the usual way would lose them.
     let parent_span = tracing::Span::current();
     // Outcome carries the call result, the captured logs, and the
-    // resource usage. We compute fuel + memory peak inside the
-    // blocking task because the wasmtime `Store` doesn't cross the
-    // await boundary cleanly; the wall-clock number is filled in by
-    // the async caller from its own `Instant::now()` reference.
+    // resource usage. We compute fuel + memory peak inside the task
+    // because the wasmtime `Store` doesn't cross the await boundary
+    // cleanly; the wall-clock number is filled in by the async caller
+    // from its own `Instant::now()` reference.
     let fuel_budget = runtime.handler_fuel();
     // ADR-0022 streaming: the head oneshot fires if the handler calls
     // `response-stream.start`; the bounded chunk channel carries body
-    // bytes from the (spawn_blocking) handler thread to the response
-    // body stream, with blocking_send providing backpressure.
+    // bytes from the handler task to the response body stream, with
+    // channel backpressure parking the handler (ADR-0043 slice 1: on
+    // the engine path that's an awaited `send`, not a blocked thread).
     let (head_tx, mut head_rx) = tokio::sync::oneshot::channel::<StreamHead>();
     let (chunk_tx, chunk_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(STREAM_CHANNEL_CAP);
-    let mut join = tokio::task::spawn_blocking(move || -> Outcome {
-        let _enter = parent_span.enter();
-
-        if use_engine {
-            let source = match route_source {
-                Some(s) => s,
-                None => {
-                    return (
-                        Err(wasmtime::Error::msg(format!(
-                            "source-language route {route_id} has no source stored"
-                        ))),
-                        Vec::new(),
-                        ResourceUsage::default(),
-                        None,
-                        Vec::new(),
-                    );
-                }
-            };
-            let instantiate_span =
-                tracing::info_span!("wasmtime.engine_instantiate", route.id = %route_id).entered();
-            let (engine_world, mut store, handles) =
-                match runtime.instantiate_engine(&group_id, &route_id, source, callouts_allowed) {
+    // ADR-0043 slice 1: the engine path dispatches via `tokio::spawn` +
+    // `call_async`, so a handler awaiting an async host import
+    // (`host.sleep`) suspends instead of pinning a blocking thread.
+    // The per-route component path keeps `spawn_blocking`: the
+    // user-facing `handler` world has no async imports, and its store
+    // ops are short blocking calls that belong on the blocking pool.
+    let mut join: tokio::task::JoinHandle<Outcome> = if use_engine {
+        tokio::spawn(
+            async move {
+                let source = match route_source {
+                    Some(s) => s,
+                    None => {
+                        return (
+                            Err(wasmtime::Error::msg(format!(
+                                "source-language route {route_id} has no source stored"
+                            ))),
+                            Vec::new(),
+                            ResourceUsage::default(),
+                            None,
+                            Vec::new(),
+                        );
+                    }
+                };
+                let instantiate_span =
+                    tracing::info_span!("wasmtime.engine_instantiate", route.id = %route_id);
+                let instantiated = runtime
+                    .instantiate_engine(&group_id, &route_id, source, callouts_allowed)
+                    .instrument(instantiate_span)
+                    .await;
+                let (engine_handle, mut store, handles) = match instantiated {
                     Ok(t) => t,
                     Err(e) => {
                         return (
@@ -979,38 +988,44 @@ async fn dispatch_inner(state: AppState, req: Request) -> anyhow::Result<Respons
                         );
                     }
                 };
-            drop(instantiate_span);
-            let _call =
-                tracing::info_span!("wasmtime.engine_call_handle", route.id = %route_id).entered();
-            // ADR-0022: wire the streaming sink so a handler calling
-            // `host.responseStream` (response-stream.start) hands the
-            // head + chunks back to the dispatch task while it runs.
-            store.data_mut().set_response_stream_sink(head_tx, chunk_tx);
-            let engine_req = crate::bindings::handler_request_to_engine(wit_request);
-            let result = engine_world
-                .call_handle(&mut store, &engine_req, handles.route, handles.group)
-                .map(crate::bindings::engine_response_to_handler);
-            // Capture streaming stats before the store drops (ADR-0022
-            // slice 2) so the deferred journal task can record them.
-            let stream_summary =
-                StreamSummary::from_state(store.data().stream_stats(), result.is_ok());
-            let logs = store.data_mut().take_logs();
-            // ADR-0034: drain any callbacks the handler scheduled, before
-            // the store drops. The dispatch task fires them after the
-            // response is sent.
-            let callbacks = store.data_mut().take_scheduled_callbacks();
-            // Fuel is effectively unbounded on the engine path; we
-            // still report consumed for the journal because the
-            // wasmtime engine still tracks it. memory_peak_bytes is
-            // the more interesting number for these routes.
-            let fuel_remaining = store.get_fuel().unwrap_or(0);
-            let resources = ResourceUsage {
-                fuel_consumed: u64::MAX.saturating_sub(fuel_remaining),
-                memory_peak_bytes: store.data().limits.peak_memory_bytes as u64,
-                wall_clock_ms: 0,
-            };
-            (result, logs, resources, stream_summary, callbacks)
-        } else {
+                let call_span =
+                    tracing::info_span!("wasmtime.engine_call_handle", route.id = %route_id);
+                // ADR-0022: wire the streaming sink so a handler calling
+                // `host.responseStream` (response-stream.start) hands the
+                // head + chunks back to the dispatch task while it runs.
+                store.data_mut().set_response_stream_sink(head_tx, chunk_tx);
+                let engine_req = crate::bindings::handler_request_to_engine(wit_request);
+                let result = engine_handle
+                    .call_async(&mut store, (engine_req, handles.route, handles.group))
+                    .instrument(call_span)
+                    .await
+                    .map(|(resp,)| crate::bindings::engine_response_to_handler(resp));
+                // Capture streaming stats before the store drops (ADR-0022
+                // slice 2) so the deferred journal task can record them.
+                let stream_summary =
+                    StreamSummary::from_state(store.data().stream_stats(), result.is_ok());
+                let logs = store.data_mut().take_logs();
+                // ADR-0034: drain any callbacks the handler scheduled, before
+                // the store drops. The dispatch task fires them after the
+                // response is sent.
+                let callbacks = store.data_mut().take_scheduled_callbacks();
+                // Fuel is effectively unbounded on the engine path; we
+                // still report consumed for the journal because the
+                // wasmtime engine still tracks it. memory_peak_bytes is
+                // the more interesting number for these routes.
+                let fuel_remaining = store.get_fuel().unwrap_or(0);
+                let resources = ResourceUsage {
+                    fuel_consumed: u64::MAX.saturating_sub(fuel_remaining),
+                    memory_peak_bytes: store.data().limits.peak_memory_bytes as u64,
+                    wall_clock_ms: 0,
+                };
+                (result, logs, resources, stream_summary, callbacks)
+            }
+            .instrument(parent_span),
+        )
+    } else {
+        tokio::task::spawn_blocking(move || -> Outcome {
+            let _enter = parent_span.enter();
             let component = component.expect("non-engine path requires a component");
             let instantiate_span =
                 tracing::info_span!("wasmtime.instantiate", route.id = %route_id).entered();
@@ -1048,8 +1063,8 @@ async fn dispatch_inner(state: AppState, req: Request) -> anyhow::Result<Respons
             // schedule callbacks (no callback import), so no summary and
             // no callbacks on this path.
             (result, logs, resources, None, Vec::new())
-        }
-    });
+        })
+    };
 
     // Wait for whichever happens first: the handler commits a streaming
     // head (`response-stream.start`), or it finishes/traps without
