@@ -1,5 +1,22 @@
 ## [Unreleased]
 
+## [0.1.7] — 2026-12-02
+
+### Fixed
+
+- **Sleeping and store-heavy handlers no longer collapse at the blocking-thread cap** (ADR-0043 slices 1–2, #121, #122). Source-language routes now dispatch through wasmtime `call_async` with async host imports: `host.sleep` suspends on `tokio::time::sleep` instead of pinning a `spawn_blocking` thread, and store ops hand off to the blocking pool (pooled Valkey conns from #111). Measured with a closed-loop ramp against local Valkey: 600 open requests 246→294 req/s with errors 41→0, 1000 open → 478 req/s with 0 errors; a store-heavy handler (30 ops/request) at 800 open went 221→405 req/s with errors 20→0 and p99over 5.9s→1.0s.
+- **Handler 500s are classified on the actual wasm trap, not substrings** (#126, fixes #124): a Valkey `maxmemory` OOM no longer surfaces as "handler exceeded its memory budget" — host-side backend errors pass through with their own text, and the metrics trap buckets gain a `host_error` label.
+
+### Security
+
+- **`chrono` unmaintained advisory (RUSTSEC-2026-0543) cleared** by migrating to jiff 0.2 (#129, closes #112); the `deny.toml` exemption is gone and the audit job passes with it removed. Wire format stays RFC 3339, so stored records remain readable. jiff 1.x major deferred in dependabot config until schemars supports it (#130).
+- swc family bumped to 28 (#128, closes #119); yanked transitive deps `sha2`/`pin-project-lite` un-yanked in the lockfile so the audit job stays green (#123).
+
+### Changed
+
+- ADR-0043 (async host calls) is now in the repo's `docs/adr/` snapshot (#125).
+- Build-time only: terser 5.47.1 → 5.51.4 in the js-engine builder (#127), plus routine compatible dependency updates.
+
 ## [0.1.6] — 2026-11-29
 
 ### Fixed
