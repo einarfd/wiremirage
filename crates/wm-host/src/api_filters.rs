@@ -12,7 +12,7 @@
 //! the caller maps to `ApiError::validation` with a `details.parameter`
 //! field naming the offending input.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::Serialize;
 
 // ----------------------------------------------------------------------------
@@ -81,9 +81,9 @@ pub fn glob_match(pattern: &str, target: &str) -> bool {
 /// Suffixes accepted: `s` (seconds), `m` (minutes), `h` (hours),
 /// `d` (days). Decimal values rejected — `1.5h` returns Err; use
 /// `90m` instead.
-pub fn parse_since(raw: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>, FilterParseError> {
-    if let Ok(ts) = DateTime::parse_from_rfc3339(raw) {
-        return Ok(ts.with_timezone(&Utc));
+pub fn parse_since(raw: &str, now: Timestamp) -> Result<Timestamp, FilterParseError> {
+    if let Ok(ts) = raw.parse::<Timestamp>() {
+        return Ok(ts);
     }
     // Try duration suffix.
     let trimmed = raw.trim();
@@ -107,7 +107,7 @@ pub fn parse_since(raw: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>, Filte
     let seconds = n
         .checked_mul(multiplier)
         .ok_or_else(|| FilterParseError::BadSince(raw.to_string()))?;
-    Ok(now - chrono::Duration::seconds(seconds))
+    Ok(now - jiff::Span::new().seconds(seconds))
 }
 
 // ----------------------------------------------------------------------------
@@ -211,7 +211,6 @@ pub fn validate_method(raw: &str) -> Result<String, FilterParseError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
 
     // -- glob_match --
 
@@ -261,35 +260,35 @@ mod tests {
 
     #[test]
     fn since_accepts_rfc3339() {
-        let now = Utc.with_ymd_and_hms(2026, 5, 12, 8, 0, 0).unwrap();
+        let now = "2026-05-12T08:00:00Z".parse::<Timestamp>().unwrap();
         let parsed = parse_since("2026-05-12T07:30:00Z", now).unwrap();
-        assert_eq!(parsed, Utc.with_ymd_and_hms(2026, 5, 12, 7, 30, 0).unwrap());
+        assert_eq!(parsed, "2026-05-12T07:30:00Z".parse::<Timestamp>().unwrap());
     }
 
     #[test]
     fn since_accepts_duration_suffixes() {
-        let now = Utc.with_ymd_and_hms(2026, 5, 12, 8, 0, 0).unwrap();
+        let now = "2026-05-12T08:00:00Z".parse::<Timestamp>().unwrap();
         assert_eq!(
             parse_since("30s", now).unwrap(),
-            now - chrono::Duration::seconds(30)
+            now - jiff::Span::new().seconds(30)
         );
         assert_eq!(
             parse_since("5m", now).unwrap(),
-            now - chrono::Duration::minutes(5)
+            now - jiff::Span::new().minutes(5)
         );
         assert_eq!(
             parse_since("2h", now).unwrap(),
-            now - chrono::Duration::hours(2)
+            now - jiff::Span::new().hours(2)
         );
         assert_eq!(
             parse_since("3d", now).unwrap(),
-            now - chrono::Duration::days(3)
+            now - jiff::Span::new().hours(72)
         );
     }
 
     #[test]
     fn since_rejects_garbage() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         assert!(parse_since("foo", now).is_err());
         assert!(parse_since("", now).is_err());
         assert!(parse_since("5", now).is_err()); // no unit

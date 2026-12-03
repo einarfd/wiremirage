@@ -49,14 +49,14 @@ redis = { version = "1", features = ["tokio-comp"] }
 testcontainers = { version = "0.28", features = ["blocking"] }
 ulid = "3"
 base64 = "0.23"
-chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+jiff = { version = "0.2", default-features = false, features = ["std", "serde"] }
 rand = "0.10"
 sha2 = "0.11"
 hex = "0.4"
 clap = { version = "4", features = ["derive", "env"] }
 assert_cmd = "2"
 rmcp = { version = "3.1", default-features = false, features = ["server", "macros", "transport-streamable-http-server", "schemars"] }
-schemars = { version = "1", features = ["chrono04"] }
+schemars = { version = "1", features = ["jiff02"] }
 # Pure-Rust TypeScript transpile (ADR-0020 slice B, ADR-0038). Declared at
 # workspace level because wm-transpile and wm-host's build script both pull
 # the same set; one version, one compile.

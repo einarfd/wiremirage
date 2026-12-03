@@ -26,7 +26,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
-use chrono::{DateTime, Duration, Utc};
+use jiff::Timestamp;
 use rand::Rng;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -62,7 +62,7 @@ pub struct User {
     /// a bootstrap/login backfills the real email.
     pub email: String,
     pub is_admin: bool,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     /// Monotonic counter backing "sign out everywhere". Every session
     /// is stamped with the value current at its creation; validation
     /// rejects a session whose stamp is behind this. Bumping it
@@ -80,9 +80,9 @@ pub struct Token {
     pub owner_id: String,
     /// SHA-256 of the plaintext, hex-encoded. Plaintext is never stored.
     pub hash: String,
-    pub created_at: DateTime<Utc>,
-    pub last_used_at: Option<DateTime<Utc>>,
-    pub expires_at: Option<DateTime<Utc>>,
+    pub created_at: Timestamp,
+    pub last_used_at: Option<Timestamp>,
+    pub expires_at: Option<Timestamp>,
     /// Scopes granted to this token. v1 always issues `["*"]` (full
     /// access of the owner); the field is reserved per ADR-0012 so
     /// v0.2 can wire up enforcement without a data-shape change.
@@ -510,7 +510,7 @@ impl Auth {
             id: Ulid::generate().to_string(),
             email: email.to_string(),
             is_admin,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             session_epoch: 0,
         };
         let key = format!("user:{}", user.id);
@@ -523,11 +523,7 @@ impl Auth {
             "is_admin",
             if user.is_admin { b"1" } else { b"0" }.to_vec(),
         )?;
-        bucket.hash_set(
-            &key,
-            "created_at",
-            user.created_at.to_rfc3339().into_bytes(),
-        )?;
+        bucket.hash_set(&key, "created_at", user.created_at.to_string().into_bytes())?;
         bucket.hash_set(&key, "session_epoch", b"0".to_vec())?;
         // Claim the email index atomically (ADR-0037 item 6). The
         // check at the top of this function is check-then-act, which
@@ -586,7 +582,7 @@ impl Auth {
         ttl_seconds: Option<u64>,
     ) -> Result<Token, AuthError> {
         let hash = sha256_hex(plaintext);
-        let now = Utc::now();
+        let now = Timestamp::now();
         let token = Token {
             id: Ulid::generate().to_string(),
             name: name.to_string(),
@@ -594,7 +590,7 @@ impl Auth {
             hash: hash.clone(),
             created_at: now,
             last_used_at: None,
-            expires_at: ttl_seconds.map(|s| now + Duration::seconds(s as i64)),
+            expires_at: ttl_seconds.map(|s| now + jiff::Span::new().seconds(s as i64)),
             scopes: default_scopes(),
         };
         let key = format!("token:{}", token.id);
@@ -605,10 +601,10 @@ impl Auth {
         bucket.hash_set(
             &key,
             "created_at",
-            token.created_at.to_rfc3339().into_bytes(),
+            token.created_at.to_string().into_bytes(),
         )?;
         if let Some(ts) = token.expires_at {
-            bucket.hash_set(&key, "expires_at", ts.to_rfc3339().into_bytes())?;
+            bucket.hash_set(&key, "expires_at", ts.to_string().into_bytes())?;
         }
         bucket.hash_set(&key, "scopes", token.scopes.join(" ").into_bytes())?;
 
@@ -798,7 +794,7 @@ impl Auth {
             return Ok(None);
         };
         if let Some(expires) = token.expires_at
-            && expires < Utc::now()
+            && expires < Timestamp::now()
         {
             return Ok(None);
         }
@@ -810,7 +806,7 @@ impl Auth {
         let _ = bucket.hash_set(
             &format!("token:{}", token.id),
             "last_used_at",
-            Utc::now().to_rfc3339().into_bytes(),
+            Timestamp::now().to_string().into_bytes(),
         );
         Ok(Some(AuthContext {
             user_id: user.id,
@@ -833,7 +829,7 @@ impl Auth {
             }
             Err(crate::mcp_oauth::OAuthStoreError::NotFound) => return Ok(None),
         };
-        if access.expires_at < Utc::now() {
+        if access.expires_at < Timestamp::now() {
             // The Valkey TTL should make this branch unreachable on
             // a healthy backend, but the in-memory store doesn't
             // expire records — explicit check keeps both behaviour-
@@ -948,9 +944,8 @@ fn utf8(
         .map_err(|_| AuthError::Malformed(format!("field {name} not utf-8")))
 }
 
-fn parse_ts(s: &str) -> Result<DateTime<Utc>, AuthError> {
-    DateTime::parse_from_rfc3339(s)
-        .map(|dt| dt.with_timezone(&Utc))
+fn parse_ts(s: &str) -> Result<Timestamp, AuthError> {
+    s.parse::<Timestamp>()
         .map_err(|e| AuthError::Malformed(format!("timestamp: {e}")))
 }
 
@@ -981,7 +976,11 @@ mod tests {
             )
             .unwrap();
         bucket
-            .hash_set(&key, "created_at", Utc::now().to_rfc3339().into_bytes())
+            .hash_set(
+                &key,
+                "created_at",
+                Timestamp::now().to_string().into_bytes(),
+            )
             .unwrap();
         bucket
             .set(&format!("user:by-name:{name}"), id.as_bytes().to_vec())
@@ -1103,9 +1102,9 @@ mod tests {
             name: "expired".into(),
             owner_id: user.id.clone(),
             hash: sha256_hex("wmt_expired"),
-            created_at: Utc::now() - Duration::hours(2),
+            created_at: Timestamp::now() - jiff::Span::new().hours(2),
             last_used_at: None,
-            expires_at: Some(Utc::now() - Duration::hours(1)),
+            expires_at: Some(Timestamp::now() - jiff::Span::new().hours(1)),
             scopes: default_scopes(),
         };
         // Manually write since create_token won't accept past expires_at.
@@ -1126,14 +1125,14 @@ mod tests {
             .hash_set(
                 &key,
                 "created_at",
-                token.created_at.to_rfc3339().into_bytes(),
+                token.created_at.to_string().into_bytes(),
             )
             .unwrap();
         bucket
             .hash_set(
                 &key,
                 "expires_at",
-                token.expires_at.unwrap().to_rfc3339().into_bytes(),
+                token.expires_at.unwrap().to_string().into_bytes(),
             )
             .unwrap();
         bucket

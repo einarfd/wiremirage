@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 /// Captured log line emitted by a handler. Accumulated per-request and
 /// drained into the journal record after the handler returns. The
@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 pub struct LogRecord {
     pub level: LogLevel,
     pub message: String,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +49,7 @@ impl LogCapture {
         self.records.push(LogRecord {
             level,
             message,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
         });
     }
 

@@ -22,7 +22,7 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use ulid::Ulid;
@@ -73,7 +73,7 @@ pub struct Route {
     /// runs is derived from this at dispatch. `None` for routes uploaded
     /// as pre-compiled `wasm` and for routes that pre-date this field.
     pub source: Option<String>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     /// User ULID of the caller that created the route. DELETE/PATCH require
     /// the caller to match this id (or to be admin).
     pub owner_id: String,
@@ -85,7 +85,7 @@ pub struct Route {
     /// Timestamp of the most recent matched dispatch. `None` for
     /// never-hit routes (or routes that pre-date this field). Used as
     /// the default sort column on `GET /api/routes`.
-    pub last_hit_at: Option<DateTime<Utc>>,
+    pub last_hit_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -93,7 +93,7 @@ pub struct Group {
     pub id: String,
     pub name: String,
     pub implicit: bool,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     /// User ULID of the group's creator. Lifecycle operations
     /// (PATCH/DELETE/refresh) require the caller to match this id or
     /// to be an admin.
@@ -119,7 +119,7 @@ pub struct Group {
     /// Timestamp of the most recent matched dispatch against any
     /// route in this group. `None` for groups that have never seen
     /// traffic. Used as the default sort column on `GET /api/groups`.
-    pub last_activity_at: Option<DateTime<Utc>>,
+    pub last_activity_at: Option<Timestamp>,
 }
 
 /// Default lifetime for a newly created group when the caller doesn't
@@ -304,7 +304,7 @@ impl Registry {
             id: Ulid::generate().to_string(),
             name,
             implicit: false,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             owner_id: params.owner_id,
             ttl_seconds,
             sliding_ttl: params.sliding_ttl.unwrap_or(DEFAULT_GROUP_SLIDING_TTL),
@@ -487,10 +487,10 @@ impl Registry {
         &self,
         group_id: &str,
         route_id: &str,
-        when: DateTime<Utc>,
+        when: Timestamp,
     ) -> Result<(), RegistryError> {
         let mut bucket = self.bucket()?;
-        let ts = when.to_rfc3339();
+        let ts = when.to_string();
         bucket.hash_set(
             &format!("route:{route_id}"),
             "last_hit_at",
@@ -723,7 +723,7 @@ impl Registry {
             id: id.clone(),
             name: name.clone(),
             implicit: true,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             owner_id: owner_id.to_string(),
             ttl_seconds: DEFAULT_GROUP_TTL_SECONDS,
             sliding_ttl: DEFAULT_GROUP_SLIDING_TTL,
@@ -782,7 +782,7 @@ impl Registry {
             bindings_version: params.bindings_version,
             compiled_wasm: params.compiled_wasm,
             source: params.source,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             owner_id: params.owner_id,
             hits_total: 0,
             last_hit_at: None,
@@ -1183,7 +1183,7 @@ fn write_group(bucket: &mut Bucket, group: &Group) -> Result<(), RegistryError> 
     bucket.hash_set(
         &key,
         "created_at",
-        group.created_at.to_rfc3339().into_bytes(),
+        group.created_at.to_string().into_bytes(),
     )?;
     bucket.hash_set(&key, "owner_id", group.owner_id.as_bytes().to_vec())?;
     bucket.hash_set(
@@ -1296,7 +1296,7 @@ fn write_route(bucket: &mut Bucket, route: &Route) -> Result<(), RegistryError> 
     bucket.hash_set(
         &key,
         "created_at",
-        route.created_at.to_rfc3339().into_bytes(),
+        route.created_at.to_string().into_bytes(),
     )?;
     bucket.hash_set(&key, "owner_id", route.owner_id.as_bytes().to_vec())?;
     Ok(())
@@ -1381,9 +1381,8 @@ fn utf8_opt(fields: &HashMap<String, Vec<u8>>, name: &str) -> Option<String> {
         .and_then(|b| String::from_utf8(b.clone()).ok())
 }
 
-fn parse_ts(s: &str) -> Result<DateTime<Utc>, RegistryError> {
-    DateTime::parse_from_rfc3339(s)
-        .map(|dt| dt.with_timezone(&Utc))
+fn parse_ts(s: &str) -> Result<Timestamp, RegistryError> {
+    s.parse::<Timestamp>()
         .map_err(|e| RegistryError::Malformed(format!("created_at: {e}")))
 }
 
@@ -1835,7 +1834,7 @@ mod tests {
         let g_before = registry.read_group_by_ref(&r.group_name).unwrap();
         assert!(g_before.last_activity_at.is_none());
 
-        let t1 = Utc::now();
+        let t1 = Timestamp::now();
         registry.record_route_hit(&r.group_id, &r.id, t1).unwrap();
 
         let after_one = registry.get_route_by_slug(&r.group_name, r.number).unwrap();
@@ -1845,7 +1844,7 @@ mod tests {
         assert_eq!(g_after_one.last_activity_at, Some(round_trip_rfc3339(t1)));
 
         // Second hit: counter advances, timestamp updates.
-        let t2 = t1 + chrono::Duration::seconds(1);
+        let t2 = t1 + jiff::Span::new().seconds(1);
         registry.record_route_hit(&r.group_id, &r.id, t2).unwrap();
         let after_two = registry.get_route_by_slug(&r.group_name, r.number).unwrap();
         assert_eq!(after_two.hits_total, 2);
@@ -1856,10 +1855,8 @@ mod tests {
     /// storage layer does. Timestamps lose sub-microsecond precision
     /// crossing the wire so we compare values after the same lossy
     /// transform that decode applies.
-    fn round_trip_rfc3339(ts: DateTime<Utc>) -> DateTime<Utc> {
-        chrono::DateTime::parse_from_rfc3339(&ts.to_rfc3339())
-            .unwrap()
-            .with_timezone(&Utc)
+    fn round_trip_rfc3339(ts: Timestamp) -> Timestamp {
+        ts.to_string().parse::<Timestamp>().unwrap()
     }
 
     #[test]

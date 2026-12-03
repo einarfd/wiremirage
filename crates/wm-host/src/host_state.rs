@@ -454,10 +454,10 @@ pub(crate) fn monotonic_now_ms() -> u64 {
 }
 
 pub(crate) fn wall_now_ms() -> u64 {
-    // `chrono::Utc::now().timestamp_millis()` is signed; in practice
+    // `jiff::Timestamp::now().as_millisecond()` is signed; in practice
     // it's far from 0 or i64::MAX, but the cast handles the edge by
     // clamping pre-1970 values to 0.
-    chrono::Utc::now().timestamp_millis().max(0) as u64
+    jiff::Timestamp::now().as_millisecond().max(0) as u64
 }
 
 impl ClockHost for HostState {

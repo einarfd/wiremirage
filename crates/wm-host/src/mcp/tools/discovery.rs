@@ -275,7 +275,7 @@ impl WmMcpServer {
         let unmatched_5m = self
             .state
             .journal()
-            .count_unmatched_since(chrono::Duration::minutes(5), visible.as_ref())
+            .count_unmatched_since(jiff::Span::new().minutes(5), visible.as_ref())
             .map_err(map_journal_error)?;
         let summaries = groups
             .into_iter()
@@ -348,7 +348,7 @@ impl WmMcpServer {
             .map(validate_method)
             .transpose()
             .map_err(map_filter_error)?;
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         let since = args
             .since
             .as_deref()
@@ -409,7 +409,7 @@ impl WmMcpServer {
                 group: r.group_name,
                 method: r.request.method,
                 path: r.request.path,
-                created_at: r.created_at.to_rfc3339(),
+                created_at: r.created_at.to_string(),
                 trace_id: r.trace_id,
                 near_misses: r.near_misses,
             })
@@ -461,7 +461,7 @@ impl WmMcpServer {
         let group = crate::api::ensure_group_owner_or_admin(&self.state, &auth, &args.group)
             .map_err(crate::mcp::error::map_api_error)?;
 
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         let route = args
             .route
             .as_deref()

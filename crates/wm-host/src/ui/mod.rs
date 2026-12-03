@@ -307,7 +307,7 @@ async fn home(State(state): State<AppState>, auth: AuthContext) -> Response {
             let route_count = all_routes.iter().filter(|r| r.group_id == g.id).count();
             HomeGroupRow {
                 name: g.name,
-                last_activity: g.last_activity_at.map(|t| t.to_rfc3339()),
+                last_activity: g.last_activity_at.map(|t| t.to_string()),
                 route_count,
                 ttl_seconds: g.ttl_seconds,
             }
@@ -469,8 +469,8 @@ impl GroupsListRow {
                 .unwrap_or_else(|| short_id(&g.owner_id)),
             route_count,
             ttl_seconds: g.ttl_seconds,
-            created_at: g.created_at.to_rfc3339(),
-            last_activity_at: g.last_activity_at.map(|t| t.to_rfc3339()),
+            created_at: g.created_at.to_string(),
+            last_activity_at: g.last_activity_at.map(|t| t.to_string()),
         }
     }
 }
@@ -670,7 +670,7 @@ impl RoutesListRow {
                 .cloned()
                 .unwrap_or_else(|| short_id(&r.owner_id)),
             hits_total: r.hits_total,
-            last_hit_at: r.last_hit_at.map(|t| t.to_rfc3339()),
+            last_hit_at: r.last_hit_at.map(|t| t.to_string()),
         }
     }
 }
@@ -960,7 +960,7 @@ async fn group_detail_page(
             methods: r.methods.join(", "),
             path: r.path.clone(),
             hits_total: r.hits_total,
-            last_hit_at: r.last_hit_at.map(|t| t.to_rfc3339()),
+            last_hit_at: r.last_hit_at.map(|t| t.to_string()),
         })
         .collect();
     let group_view = GroupDetailGroup {
@@ -975,8 +975,8 @@ async fn group_detail_page(
         ttl_seconds: group.ttl_seconds,
         sliding_ttl: group.sliding_ttl,
         callout_enabled: group.callout_enabled,
-        last_activity_at: group.last_activity_at.map(|t| t.to_rfc3339()),
-        created_at: group.created_at.to_rfc3339(),
+        last_activity_at: group.last_activity_at.map(|t| t.to_string()),
+        created_at: group.created_at.to_string(),
     };
 
     // Pre-fetch the most recent few journal entries for this group
@@ -1426,7 +1426,7 @@ async fn route_detail_page(
                 status: entry.response.status,
                 status_class: status_class(entry.response.status),
                 duration_ms: entry.duration_ms,
-                created_at: entry.created_at.to_rfc3339(),
+                created_at: entry.created_at.to_string(),
                 trace_id: entry.trace_id.clone(),
                 trace_id_short: entry
                     .trace_id
@@ -1458,8 +1458,8 @@ async fn route_detail_page(
         component_size_human: human_size(route.compiled_wasm.len()),
         owner_name,
         hits_total: route.hits_total,
-        last_hit_at: route.last_hit_at.map(|t| t.to_rfc3339()),
-        created_at: route.created_at.to_rfc3339(),
+        last_hit_at: route.last_hit_at.map(|t| t.to_string()),
+        created_at: route.created_at.to_string(),
         source: route.source.clone(),
     };
 
@@ -1821,8 +1821,8 @@ impl LiveJournalRow {
             path: r.request.path.clone(),
             status: r.response.status,
             status_class: status_class(r.response.status),
-            created_at: r.created_at.to_rfc3339(),
-            created_at_human: r.created_at.format("%H:%M:%S").to_string(),
+            created_at: r.created_at.to_string(),
+            created_at_human: r.created_at.strftime("%H:%M:%S").to_string(),
             duration_ms: r.duration_ms,
             trace_id_short: r
                 .trace_id
@@ -1922,7 +1922,7 @@ impl JournalEntryView {
             status: r.response.status,
             status_class: status_class(r.response.status),
             duration_ms: r.duration_ms,
-            created_at: r.created_at.to_rfc3339(),
+            created_at: r.created_at.to_string(),
             trace_id: r.trace_id.clone(),
             matched_pattern: r.matched_pattern.clone(),
             path_params: r.path_params.clone(),
@@ -1943,7 +1943,7 @@ impl JournalEntryView {
                 .map(|l| HandlerLogView {
                     level: l.level.clone(),
                     message: l.message.clone(),
-                    timestamp: l.timestamp.to_rfc3339(),
+                    timestamp: l.timestamp.to_string(),
                 })
                 .collect(),
         }
@@ -2051,7 +2051,7 @@ impl CallbackRow {
             url: r.url.clone(),
             outcome,
             outcome_class: class,
-            created_at: r.created_at.to_rfc3339(),
+            created_at: r.created_at.to_string(),
         }
     }
 }
@@ -2480,7 +2480,7 @@ async fn route_dry_run_submit(
             .map(|l| HandlerLogView {
                 level: l.level,
                 message: l.message,
-                timestamp: l.timestamp.to_rfc3339(),
+                timestamp: l.timestamp.to_string(),
             })
             .collect(),
         error: response.error,
@@ -3090,8 +3090,8 @@ impl From<crate::mcp_oauth::OAuthGrantSummary> for OAuthGrantRow {
             client_id: g.client_id,
             client_name: g.client_name,
             scope: g.scope,
-            granted_at: g.granted_at.to_rfc3339(),
-            expires_at: g.expires_at.to_rfc3339(),
+            granted_at: g.granted_at.to_string(),
+            expires_at: g.expires_at.to_string(),
         }
     }
 }
@@ -3155,9 +3155,9 @@ impl From<&crate::auth::Token> for TokenRow {
     fn from(t: &crate::auth::Token) -> Self {
         Self {
             name: t.name.clone(),
-            created_at: t.created_at.to_rfc3339(),
-            last_used_at: t.last_used_at.map(|x| x.to_rfc3339()),
-            expires_at: t.expires_at.map(|x| x.to_rfc3339()),
+            created_at: t.created_at.to_string(),
+            last_used_at: t.last_used_at.map(|x| x.to_string()),
+            expires_at: t.expires_at.map(|x| x.to_string()),
         }
     }
 }
@@ -3394,8 +3394,8 @@ impl UnmatchedRow {
             group: r.group_name.clone(),
             method: r.request.method.clone(),
             path: r.request.path.clone(),
-            created_at_iso: r.created_at.to_rfc3339(),
-            created_at_short: r.created_at.format("%H:%M:%S").to_string(),
+            created_at_iso: r.created_at.to_string(),
+            created_at_short: r.created_at.strftime("%H:%M:%S").to_string(),
             method_q: urlencoding::encode(&r.request.method).into_owned(),
             path_q: urlencoding::encode(&r.request.path).into_owned(),
             primary_hint,
@@ -3459,7 +3459,7 @@ impl UnmatchedDetailView {
             method: r.request.method.clone(),
             path: r.request.path.clone(),
             query: r.query.clone(),
-            created_at_iso: r.created_at.to_rfc3339(),
+            created_at_iso: r.created_at.to_string(),
             trace_id: r.trace_id.clone(),
             request_headers: r.request.headers.clone(),
             request_body_text: body_as_text(&r.request.body),
@@ -4061,7 +4061,7 @@ fn render_admin(
         .map(|u| SettingsUserRow {
             email: u.email.clone(),
             is_admin: u.is_admin,
-            created_at: u.created_at.to_rfc3339(),
+            created_at: u.created_at.to_string(),
             is_self: u.id == auth.user_id,
         })
         .collect();

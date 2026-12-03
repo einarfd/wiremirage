@@ -10,7 +10,7 @@
 //! sense without a matched route, so requiring them implicitly hides
 //! the unmatched stream.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::api_filters::glob_match;
 use crate::journal::{JournalEvent, JournalRecord, UnmatchedRecord};
@@ -42,10 +42,10 @@ pub struct JournalFilter {
     /// Lower-bound timestamp filter — events strictly older than
     /// this are excluded. Set by the paginated list endpoints; not
     /// meaningful on the SSE tail.
-    pub since: Option<DateTime<Utc>>,
+    pub since: Option<Timestamp>,
     /// Upper-bound timestamp filter — events strictly newer than
     /// this are excluded. Same scope as `since`.
-    pub until: Option<DateTime<Utc>>,
+    pub until: Option<Timestamp>,
 }
 
 /// `{group}/{n}` slug after parsing.
@@ -220,7 +220,6 @@ mod tests {
         HandlerLogEntry, JournalRecord, RequestEnvelope, ResourceUsage, ResponseEnvelope,
         UnmatchedRecord,
     };
-    use chrono::Utc;
 
     fn handled(group_name: &str, n: u32, method: &str, pattern: &str, status: u16) -> JournalEvent {
         JournalEvent::Handled(Box::new(JournalRecord {
@@ -254,7 +253,7 @@ mod tests {
             resources: ResourceUsage::default(),
             error: None,
             dropped_response_headers: vec![],
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         }))
     }
 
@@ -265,7 +264,7 @@ mod tests {
             group_id: "mock".into(),
             group_name: "mock".into(),
             trace_id: None,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             request: RequestEnvelope {
                 method: method.into(),
                 path: path.into(),
@@ -359,8 +358,7 @@ mod tests {
 
     #[test]
     fn since_until_window_bounds_records() {
-        use chrono::TimeZone;
-        let base = chrono::Utc.with_ymd_and_hms(2026, 5, 12, 8, 0, 0).unwrap();
+        let base = "2026-05-12T08:00:00Z".parse::<Timestamp>().unwrap();
         let mut record = match handled("g", 1, "POST", "/x", 200) {
             JournalEvent::Handled(r) => r,
             _ => unreachable!(),
@@ -369,20 +367,20 @@ mod tests {
         let event = JournalEvent::Handled(record);
 
         let in_window = JournalFilter {
-            since: Some(base - chrono::Duration::seconds(1)),
-            until: Some(base + chrono::Duration::seconds(1)),
+            since: Some(base - jiff::Span::new().seconds(1)),
+            until: Some(base + jiff::Span::new().seconds(1)),
             ..Default::default()
         };
         assert!(in_window.matches(&event));
 
         let too_old = JournalFilter {
-            since: Some(base + chrono::Duration::seconds(1)),
+            since: Some(base + jiff::Span::new().seconds(1)),
             ..Default::default()
         };
         assert!(!too_old.matches(&event));
 
         let too_new = JournalFilter {
-            until: Some(base - chrono::Duration::seconds(1)),
+            until: Some(base - jiff::Span::new().seconds(1)),
             ..Default::default()
         };
         assert!(!too_new.matches(&event));

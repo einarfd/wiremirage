@@ -10,7 +10,7 @@
 //!
 //! Field naming is `snake_case` (matches the host's serde defaults).
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -303,7 +303,7 @@ pub struct DryRunResult {
 pub struct DryRunLog {
     pub level: String,
     pub message: String,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
 }
 
 // -- Journal -----------------------------------------------------------------
@@ -327,7 +327,7 @@ pub struct JournalRecord {
     pub resources: ResourceUsage,
     pub error: Option<String>,
     pub dropped_response_headers: Vec<String>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -355,7 +355,7 @@ pub struct ResponseEnvelope {
 pub struct HandlerLogEntry {
     pub level: String,
     pub message: String,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -394,7 +394,7 @@ pub struct CallbackRecord {
     pub delay_ms: u64,
     pub outcome: CallbackOutcome,
     pub duration_ms: u64,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -432,7 +432,7 @@ pub struct UnmatchedRecord {
     #[serde(default)]
     pub group_name: String,
     pub trace_id: Option<String>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     pub request: RequestEnvelope,
     /// The parsed query string. Mirror of the host's `UnmatchedRecord`;
     /// `#[serde(default)]` for records minted before the field existed.

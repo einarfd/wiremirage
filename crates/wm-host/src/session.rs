@@ -18,8 +18,8 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
-use chrono::{DateTime, Duration, Utc};
 use hmac::{Hmac, KeyInit, Mac};
+use jiff::Timestamp;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
@@ -72,9 +72,9 @@ pub struct Session {
     /// Lets audit trails distinguish login source without re-hitting
     /// the user record.
     pub provider: String,
-    pub created_at: DateTime<Utc>,
-    pub last_seen_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub last_seen_at: Timestamp,
+    pub expires_at: Timestamp,
     pub ip_first_seen: String,
     pub user_agent: String,
     /// The owning user's `session_epoch` when this session was minted.
@@ -147,14 +147,14 @@ impl SessionStore {
         epoch: u64,
     ) -> Result<(Session, String), SessionError> {
         let token = mint_token();
-        let now = Utc::now();
+        let now = Timestamp::now();
         let session = Session {
             id: Ulid::generate().to_string(),
             user_id: user_id.to_string(),
             provider: provider.to_string(),
             created_at: now,
             last_seen_at: now,
-            expires_at: now + Duration::seconds(self.ttl_seconds as i64),
+            expires_at: now + jiff::Span::new().seconds(self.ttl_seconds as i64),
             ip_first_seen: ip_first_seen.to_string(),
             user_agent: user_agent.to_string(),
             epoch,
@@ -174,7 +174,7 @@ impl SessionStore {
             return Err(SessionError::SignatureMismatch);
         }
         let session = self.read(token)?;
-        if session.expires_at < Utc::now() {
+        if session.expires_at < Timestamp::now() {
             // Best-effort cleanup; ignore failures (the next sweeper
             // pass or the TTL on the record will catch it).
             let _ = self.delete(token);
@@ -196,13 +196,13 @@ impl SessionStore {
             return Err(SessionError::SignatureMismatch);
         }
         let mut session = self.read(token)?;
-        if session.expires_at < Utc::now() {
+        if session.expires_at < Timestamp::now() {
             let _ = self.delete(token);
             return Err(SessionError::NotFound);
         }
-        let now = Utc::now();
+        let now = Timestamp::now();
         session.last_seen_at = now;
-        session.expires_at = now + Duration::seconds(self.ttl_seconds as i64);
+        session.expires_at = now + jiff::Span::new().seconds(self.ttl_seconds as i64);
         self.write(token, &session)?;
         Ok(session)
     }

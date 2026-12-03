@@ -327,8 +327,8 @@ mod in_memory {
         assert!(bk.try_acquire_lease("lease", 60).unwrap());
         assert!(!bk.try_acquire_lease("lease", 60).unwrap(), "held");
 
-        let past = (chrono::Utc::now() - chrono::Duration::seconds(1))
-            .to_rfc3339()
+        let past = (jiff::Timestamp::now() - jiff::Span::new().seconds(1))
+            .to_string()
             .into_bytes();
         bk.set("lease", past).unwrap();
 

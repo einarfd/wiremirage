@@ -31,7 +31,7 @@
 //! REST endpoints, cursor pagination, no SSE tail, no near-misses. Each
 //! lands as a separate follow-up.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::broadcast;
@@ -93,7 +93,7 @@ pub struct JournalRecord {
     pub resources: ResourceUsage,
     pub error: Option<String>,
     pub dropped_response_headers: Vec<String>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
@@ -125,7 +125,7 @@ pub struct ResponseEnvelope {
 pub struct HandlerLogEntry {
     pub level: String,
     pub message: String,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
@@ -153,7 +153,7 @@ pub struct UnmatchedRecord {
     #[serde(default)]
     pub group_name: String,
     pub trace_id: Option<String>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     pub request: RequestEnvelope,
     /// The parsed query string, same pairs the handler would have seen.
     /// `#[serde(default)]` guards the ≤1h window where records minted
@@ -230,7 +230,7 @@ pub struct CallbackRecord {
     pub duration_ms: u64,
     /// When the outcome was recorded — after the fire completed, so this
     /// is `scheduled-at + delay + fire duration`, not request time.
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 /// The terminal disposition of a callback fire.
@@ -598,7 +598,7 @@ impl Journal {
             resources: entry.resources,
             error: entry.error,
             dropped_response_headers: entry.dropped_response_headers,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         };
         let key = format!("journal:{}:{}", record.group_id, record.id);
         let json = serde_json::to_vec(&record)
@@ -707,7 +707,7 @@ impl Journal {
             group_id: entry.group_id,
             group_name: entry.group_name,
             trace_id: entry.trace_id,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             request: entry.request,
             query: entry.query,
             near_misses: entry.near_misses,
@@ -798,7 +798,7 @@ impl Journal {
     /// under-reporting.
     pub fn count_unmatched_since(
         &self,
-        window: chrono::Duration,
+        window: jiff::Span,
         visible_groups: Option<&std::collections::HashSet<String>>,
     ) -> Result<UnmatchedWindowCount, JournalError> {
         let mut bucket = self.bucket()?;
@@ -810,7 +810,7 @@ impl Journal {
                     .and_then(|s| s.parse::<u64>().ok())
             })
             .unwrap_or(0);
-        let cutoff = Utc::now() - window;
+        let cutoff = Timestamp::now() - window;
         let mut count = 0u64;
         let mut scanned = 0usize;
         let mut n = highest;
@@ -896,7 +896,7 @@ impl Journal {
             delay_ms: entry.delay_ms,
             outcome: entry.outcome,
             duration_ms: entry.duration_ms,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         };
         let key = format!("callback:{}:{}", record.group_id, record.id);
         let json = serde_json::to_vec(&record)
@@ -1003,13 +1003,13 @@ mod tests {
         // A window that has already closed counts nothing, which is the
         // stop condition doing its job rather than the walk running out.
         let none = j
-            .count_unmatched_since(chrono::Duration::seconds(-1), None)
+            .count_unmatched_since(jiff::Span::new().seconds(-1), None)
             .unwrap();
         assert_eq!(none.count, 0);
         assert!(!none.saturated);
 
         let all = j
-            .count_unmatched_since(chrono::Duration::minutes(5), None)
+            .count_unmatched_since(jiff::Span::new().minutes(5), None)
             .unwrap();
         assert_eq!(all.count, 3);
         assert!(!all.saturated);
@@ -1027,12 +1027,12 @@ mod tests {
 
         let visible: std::collections::HashSet<String> = ["mine".to_string()].into_iter().collect();
         let scoped = j
-            .count_unmatched_since(chrono::Duration::minutes(5), Some(&visible))
+            .count_unmatched_since(jiff::Span::new().minutes(5), Some(&visible))
             .unwrap();
         assert_eq!(scoped.count, 2);
 
         let admin = j
-            .count_unmatched_since(chrono::Duration::minutes(5), None)
+            .count_unmatched_since(jiff::Span::new().minutes(5), None)
             .unwrap();
         assert_eq!(admin.count, 3);
     }
@@ -1047,7 +1047,7 @@ mod tests {
             record_unmatched_in(&j, "g1");
         }
         let counted = j
-            .count_unmatched_since(chrono::Duration::minutes(5), None)
+            .count_unmatched_since(jiff::Span::new().minutes(5), None)
             .unwrap();
         assert_eq!(counted.count as usize, UNMATCHED_WINDOW_SCAN_CAP);
         assert!(

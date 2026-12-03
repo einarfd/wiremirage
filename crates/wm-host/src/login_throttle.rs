@@ -25,7 +25,7 @@
 
 use std::net::IpAddr;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::store::Storage;
 
@@ -94,8 +94,8 @@ impl IpBudget {
         // work on a backend without server-side expiry.
         std::str::from_utf8(&raw)
             .ok()
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .is_some_and(|until| until > Utc::now())
+            .and_then(|s| s.parse::<Timestamp>().ok())
+            .is_some_and(|until| until > Timestamp::now())
     }
 
     /// Record one hit for `ip`. Returns `true` if this hit pushed the IP
@@ -342,8 +342,8 @@ mod tests {
         let t = throttle();
         let addr = ip("10.0.0.1");
         let mut bucket = t.budget.storage.admin_bucket().unwrap();
-        let past = (Utc::now() - chrono::Duration::seconds(1))
-            .to_rfc3339()
+        let past = (Timestamp::now() - jiff::Span::new().seconds(1))
+            .to_string()
             .into_bytes();
         bucket.set(&t.budget.lock_key(addr), past).unwrap();
         assert!(

@@ -339,7 +339,7 @@ pub fn render_unmatched_list(list: &ListUnmatchedResponse, format: Format) {
                         e.group_name.clone(),
                         e.request.method.clone(),
                         e.request.path.clone(),
-                        e.created_at.to_rfc3339(),
+                        e.created_at.to_string(),
                     ]
                 })
                 .collect();

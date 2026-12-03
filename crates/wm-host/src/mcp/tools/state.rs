@@ -405,7 +405,7 @@ impl WmMcpServer {
                 .map(|l| DryRunLogEntry {
                     level: l.level,
                     message: l.message,
-                    timestamp: l.timestamp.to_rfc3339(),
+                    timestamp: l.timestamp.to_string(),
                 })
                 .collect(),
             duration_ms: result.duration_ms,
