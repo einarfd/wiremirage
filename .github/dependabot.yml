@@ -28,6 +28,14 @@ updates:
       # PRs flowing — don't widen it to a bare version range.
       - dependency-name: "minijinja"
         update-types: ["version-update:semver-major"]
+      # jiff 0.2 -> 1.x is deferred: schemars 1.2.3's jiff support is the
+      # `jiff02` feature and requires jiff ^0.2, so a 1.x bump would break
+      # the JsonSchema derives on our Timestamp model fields unless we
+      # hand-roll the impls. Cleared by a schemars release with jiff 1.x
+      # support (then migrate like the chrono -> jiff swap, #112). Patch and
+      # minor 0.2.x updates still flow via the cargo-compatible group.
+      - dependency-name: "jiff"
+        update-types: ["version-update:semver-major"]
     groups:
       cargo-compatible:
         update-types: [minor, patch]
