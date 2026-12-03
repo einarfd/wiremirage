@@ -586,8 +586,8 @@ impl Bucket {
         // the other. Clamp instead: a lease is a claim for *some*
         // time, and the shortest meaningful one is a second.
         let ttl_seconds = ttl_seconds.max(1);
-        let deadline = chrono::Utc::now() + chrono::Duration::seconds(ttl_seconds as i64);
-        let payload = deadline.to_rfc3339().into_bytes();
+        let deadline = jiff::Timestamp::now() + jiff::Span::new().seconds(ttl_seconds as i64);
+        let payload = deadline.to_string().into_bytes();
         match self {
             Bucket::InMemory { store, prefix } => {
                 let fk = format!("{prefix}{key}");
@@ -598,8 +598,8 @@ impl Bucket {
                 if let Some(existing) =
                     memory::get(&store, &fk).map_err(|e| restore_user_key(e, prefix))?
                     && let Ok(text) = std::str::from_utf8(&existing)
-                    && let Ok(held_until) = chrono::DateTime::parse_from_rfc3339(text)
-                    && held_until > chrono::Utc::now()
+                    && let Ok(held_until) = text.parse::<jiff::Timestamp>()
+                    && held_until > jiff::Timestamp::now()
                 {
                     return Ok(false);
                 }

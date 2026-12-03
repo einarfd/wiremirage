@@ -3266,8 +3266,8 @@ version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab508826f74a77ca9d5aba6ff19b522583ee3eaf28a19384ff3d0e5835fadf6e"
 dependencies = [
- "chrono",
  "dyn-clone",
+ "jiff 0.2.35",
  "ref-cast",
  "schemars_derive",
  "serde",
@@ -4021,7 +4021,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -5354,7 +5354,7 @@ dependencies = [
  "anyhow",
  "axum",
  "base64 0.23.1",
- "chrono",
+ "jiff 0.2.35",
  "reqwest",
  "schemars 1.2.3",
  "serde",
@@ -5372,13 +5372,13 @@ dependencies = [
  "argon2",
  "axum",
  "base64 0.23.1",
- "chrono",
  "futures",
  "hex",
  "hmac",
  "http",
  "hyper",
  "ipnet",
+ "jiff 0.2.35",
  "minijinja",
  "opentelemetry",
  "opentelemetry-otlp",

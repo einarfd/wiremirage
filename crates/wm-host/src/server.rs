@@ -1245,7 +1245,7 @@ async fn dispatch_inner(state: AppState, req: Request) -> anyhow::Result<Respons
     if let Err(e) = state.routes().registry().record_route_hit(
         &matched.route.group_id,
         &matched.route.id,
-        chrono::Utc::now(),
+        jiff::Timestamp::now(),
     ) {
         tracing::warn!(error = %e, "activity tracking failed");
     }
@@ -1717,7 +1717,7 @@ fn spawn_streaming_journal(
         handler_log_entries.push(HandlerLogEntry {
             level: "info".to_string(),
             message: format!("[stream] {chunks} chunks, {bytes} bytes, {disposition}"),
-            timestamp: chrono::Utc::now(),
+            timestamp: jiff::Timestamp::now(),
         });
         if error_msg.is_none() && disposition != "finished" {
             error_msg = Some(format!("stream {disposition} after {chunks} chunks"));
@@ -1776,7 +1776,7 @@ fn spawn_streaming_journal(
         if let Err(e) = state.routes().registry().record_route_hit(
             &matched.route.group_id,
             &matched.route.id,
-            chrono::Utc::now(),
+            jiff::Timestamp::now(),
         ) {
             tracing::warn!(error = %e, "activity tracking failed (streaming)");
         }

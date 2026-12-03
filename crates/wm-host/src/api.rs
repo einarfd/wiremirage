@@ -213,10 +213,10 @@ impl RouteResponse {
             url,
             language: r.language.clone(),
             bindings_version: r.bindings_version.clone(),
-            created_at: r.created_at.to_rfc3339(),
+            created_at: r.created_at.to_string(),
             owner_id: r.owner_id.clone(),
             hits_total: r.hits_total,
-            last_hit_at: r.last_hit_at.map(|ts| ts.to_rfc3339()),
+            last_hit_at: r.last_hit_at.map(|ts| ts.to_string()),
         }
     }
 }
@@ -697,7 +697,7 @@ pub(crate) fn list_routes_core(
     auth: &AuthContext,
     q: &RoutesListQuery,
 ) -> Result<PagedRoutes, ApiError> {
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     let (offset, limit) = parse_pagination(q.offset, q.limit)?;
     let dir = SortDir::parse(q.dir.as_deref(), SortDir::Desc)?;
     let sort_key = parse_route_sort(q.sort.as_deref())?;
@@ -811,8 +811,8 @@ pub(crate) fn sort_routes(routes: &mut [Route], key: RouteSortKey, dir: SortDir)
 
 pub(crate) fn route_matches_since_until(
     r: &Route,
-    since: Option<chrono::DateTime<chrono::Utc>>,
-    until: Option<chrono::DateTime<chrono::Utc>>,
+    since: Option<jiff::Timestamp>,
+    until: Option<jiff::Timestamp>,
 ) -> bool {
     if since.is_none() && until.is_none() {
         return true;
@@ -1175,9 +1175,9 @@ impl From<&Token> for TokenRecord {
             id: t.id.clone(),
             name: t.name.clone(),
             owner_id: t.owner_id.clone(),
-            created_at: t.created_at.to_rfc3339(),
-            expires_at: t.expires_at.map(|ts| ts.to_rfc3339()),
-            last_used_at: t.last_used_at.map(|ts| ts.to_rfc3339()),
+            created_at: t.created_at.to_string(),
+            expires_at: t.expires_at.map(|ts| ts.to_string()),
+            last_used_at: t.last_used_at.map(|ts| ts.to_string()),
             scopes: t.scopes.clone(),
         }
     }
@@ -1315,7 +1315,7 @@ impl From<&User> for UserRecord {
             id: u.id.clone(),
             email: u.email.clone(),
             is_admin: u.is_admin,
-            created_at: u.created_at.to_rfc3339(),
+            created_at: u.created_at.to_string(),
         }
     }
 }
@@ -1637,7 +1637,7 @@ fn build_journal_filter_from_query(
     since: Option<&str>,
     until: Option<&str>,
 ) -> Result<JournalFilter, ApiError> {
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     let route = route
         .map(RouteSlug::parse)
         .transpose()
@@ -1857,8 +1857,8 @@ impl From<&Group> for GroupResponse {
             ttl_seconds: g.ttl_seconds,
             sliding_ttl: g.sliding_ttl,
             callout_enabled: g.callout_enabled,
-            created_at: g.created_at.to_rfc3339(),
-            last_activity_at: g.last_activity_at.map(|ts| ts.to_rfc3339()),
+            created_at: g.created_at.to_string(),
+            last_activity_at: g.last_activity_at.map(|ts| ts.to_string()),
         }
     }
 }
@@ -1980,7 +1980,7 @@ pub(crate) fn list_groups_core(
     auth: &AuthContext,
     q: &GroupsListQuery,
 ) -> Result<PagedGroups, ApiError> {
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     let (offset, limit) = parse_pagination(q.offset, q.limit)?;
     let dir = SortDir::parse(q.dir.as_deref(), SortDir::Desc)?;
     let sort_key = parse_group_sort(q.sort.as_deref())?;
@@ -2083,8 +2083,8 @@ pub(crate) fn sort_groups(groups: &mut [Group], key: GroupSortKey, dir: SortDir)
 
 pub(crate) fn group_matches_since_until(
     g: &Group,
-    since: Option<chrono::DateTime<chrono::Utc>>,
-    until: Option<chrono::DateTime<chrono::Utc>>,
+    since: Option<jiff::Timestamp>,
+    until: Option<jiff::Timestamp>,
 ) -> bool {
     if since.is_none() && until.is_none() {
         return true;

@@ -45,8 +45,8 @@ impl From<&Group> for GroupRecord {
             sliding_ttl: g.sliding_ttl,
             callout_enabled: g.callout_enabled,
             implicit: g.implicit,
-            created_at: g.created_at.to_rfc3339(),
-            last_activity_at: g.last_activity_at.map(|ts| ts.to_rfc3339()),
+            created_at: g.created_at.to_string(),
+            last_activity_at: g.last_activity_at.map(|ts| ts.to_string()),
         }
     }
 }
@@ -181,7 +181,7 @@ impl WmMcpServer {
             parse_pagination(args.offset, args.limit).map_err(map_filter_error)?;
         let dir = SortDir::parse(args.dir.as_deref(), SortDir::Desc).map_err(map_filter_error)?;
         let sort_key = parse_group_sort(args.sort.as_deref()).map_err(map_filter_error)?;
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         let since = args
             .since
             .as_deref()

@@ -40,7 +40,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use minijinja::context;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -96,9 +96,9 @@ pub struct OAuthClient {
     /// "client_secret_post" or "client_secret_basic". Set at
     /// registration time; the token endpoint enforces it.
     pub token_endpoint_auth_method: String,
-    pub created_at: DateTime<Utc>,
-    pub last_used_at: Option<DateTime<Utc>>,
-    pub revoked_at: Option<DateTime<Utc>>,
+    pub created_at: Timestamp,
+    pub last_used_at: Option<Timestamp>,
+    pub revoked_at: Option<Timestamp>,
 }
 
 /// Authorize → consent bridge record. Keyed by the internal `state`
@@ -115,7 +115,7 @@ pub struct PendingAuthorization {
     /// echo this back to the client on the final redirect so it can
     /// match its own request/response pair.
     pub original_state: Option<String>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 /// An issued authorization code awaiting `authorization_code` grant
@@ -129,10 +129,10 @@ pub struct AuthorizationCode {
     pub scope: String,
     pub code_challenge: String,
     pub code_challenge_method: String,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     /// Set on first successful exchange. The store helper refuses
     /// to load a code with `used_at` set.
-    pub used_at: Option<DateTime<Utc>>,
+    pub used_at: Option<Timestamp>,
 }
 
 /// A refresh token. Tokens themselves are random 48-byte values
@@ -143,9 +143,9 @@ pub struct RefreshToken {
     pub client_id: String,
     pub user_id: String,
     pub scope: String,
-    pub created_at: DateTime<Utc>,
-    pub used_at: Option<DateTime<Utc>>,
-    pub revoked_at: Option<DateTime<Utc>>,
+    pub created_at: Timestamp,
+    pub used_at: Option<Timestamp>,
+    pub revoked_at: Option<Timestamp>,
 }
 
 /// An issued access token (`wmm_<random>`). Only the hash is stored;
@@ -159,8 +159,8 @@ pub struct AccessToken {
     pub client_id: String,
     pub user_id: String,
     pub scope: String,
-    pub created_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub expires_at: Timestamp,
 }
 
 // -- Client CRUD --------------------------------------------------------------
@@ -190,7 +190,7 @@ pub fn revoke_client(bucket: &mut Bucket, client_id: &str) -> Result<bool, OAuth
     if client.revoked_at.is_some() {
         return Ok(false);
     }
-    client.revoked_at = Some(Utc::now());
+    client.revoked_at = Some(Timestamp::now());
     write_json_hash(bucket, &key, &client)?;
     Ok(true)
 }
@@ -260,7 +260,7 @@ pub fn consume_authorization_code(
     if record.used_at.is_some() {
         return Ok(None);
     }
-    record.used_at = Some(Utc::now());
+    record.used_at = Some(Timestamp::now());
     write_json_hash(bucket, &key, &record)?;
     Ok(Some(record))
 }
@@ -309,7 +309,7 @@ pub fn consume_refresh_token(
     if record.used_at.is_some() || record.revoked_at.is_some() {
         return Ok(None);
     }
-    record.used_at = Some(Utc::now());
+    record.used_at = Some(Timestamp::now());
     write_json_hash(bucket, &key, &record)?;
     Ok(Some(record))
 }
@@ -424,7 +424,7 @@ pub fn save_access_token(bucket: &mut Bucket, token: &AccessToken) -> Result<(),
     write_json_hash(bucket, &key, token)?;
     // TTL aligns with `expires_at`. We compute it from the record so
     // a token written close to expiry still gets a sensible TTL.
-    let ttl = (token.expires_at - Utc::now()).num_seconds().max(1) as u64;
+    let ttl = (token.expires_at - Timestamp::now()).get_seconds().max(1) as u64;
     bucket.set_ttl(&key, ttl)?;
     Ok(())
 }
@@ -456,8 +456,8 @@ pub struct OAuthGrantSummary {
     pub client_id: String,
     pub client_name: String,
     pub scope: String,
-    pub granted_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    pub granted_at: Timestamp,
+    pub expires_at: Timestamp,
 }
 
 /// List the user's active OAuth grants. Walks the per-user refresh-
@@ -470,7 +470,7 @@ pub fn list_active_oauth_grants(
     user_id: &str,
 ) -> Result<Vec<OAuthGrantSummary>, OAuthStoreError> {
     let hashes = bucket.set_members(&refresh_user_index_key(user_id))?;
-    let ttl = chrono::Duration::seconds(REFRESH_TOKEN_TTL_SECONDS as i64);
+    let ttl = jiff::Span::new().seconds(REFRESH_TOKEN_TTL_SECONDS as i64);
 
     let mut by_client: std::collections::HashMap<String, OAuthGrantSummary> =
         std::collections::HashMap::new();
@@ -530,7 +530,7 @@ pub fn revoke_grants_for_client(
         if refresh.revoked_at.is_some() {
             continue;
         }
-        refresh.revoked_at = Some(Utc::now());
+        refresh.revoked_at = Some(Timestamp::now());
         save_refresh_token(bucket, &refresh)?;
         revoked += 1;
     }
@@ -834,7 +834,7 @@ async fn register(
         grant_types: grant_types.clone(),
         response_types: response_types.clone(),
         token_endpoint_auth_method: token_endpoint_auth_method.clone(),
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
         last_used_at: None,
         revoked_at: None,
     };
@@ -856,7 +856,7 @@ async fn register(
         grant_types,
         response_types,
         token_endpoint_auth_method,
-        client_id_issued_at: client.created_at.timestamp(),
+        client_id_issued_at: client.created_at.as_second(),
     };
     (StatusCode::CREATED, Json(resp)).into_response()
 }
@@ -1023,7 +1023,7 @@ async fn authorize(
         code_challenge_method: code_challenge_method.into(),
         scope: q.scope.unwrap_or_else(|| "*".into()),
         original_state: q.state,
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
     };
     if let Err(e) = save_pending(&mut bucket, &internal_state, &pending) {
         tracing::error!(error = %e, "save pending oauth");
@@ -1213,7 +1213,7 @@ async fn consent_submit(
         scope: pending.scope.clone(),
         code_challenge: pending.code_challenge.clone(),
         code_challenge_method: pending.code_challenge_method.clone(),
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
         used_at: None,
     };
     if let Err(e) = save_authorization_code(&mut bucket, &code_record) {
@@ -1524,8 +1524,8 @@ async fn handle_authorization_code_grant(
     // via the same authorization_code flow, which is fine.
     let access_plaintext = generate_access_token();
     let access_hash = hash_token(&access_plaintext);
-    let now = Utc::now();
-    let expires_at = now + chrono::Duration::seconds(ACCESS_TOKEN_TTL_SECONDS as i64);
+    let now = Timestamp::now();
+    let expires_at = now + jiff::Span::new().seconds(ACCESS_TOKEN_TTL_SECONDS as i64);
     let access_record = AccessToken {
         token_hash: access_hash,
         client_id: client.client_id.clone(),
@@ -1623,8 +1623,8 @@ async fn handle_refresh_token_grant(
     // Mint the new pair: access + (rotated) refresh.
     let access_plaintext = generate_access_token();
     let access_hash = hash_token(&access_plaintext);
-    let now = Utc::now();
-    let expires_at = now + chrono::Duration::seconds(ACCESS_TOKEN_TTL_SECONDS as i64);
+    let now = Timestamp::now();
+    let expires_at = now + jiff::Span::new().seconds(ACCESS_TOKEN_TTL_SECONDS as i64);
     let access_record = AccessToken {
         token_hash: access_hash,
         client_id: consumed.client_id.clone(),
@@ -1753,7 +1753,7 @@ async fn revoke(
         && refresh.client_id == client.client_id
         && refresh.revoked_at.is_none()
     {
-        refresh.revoked_at = Some(Utc::now());
+        refresh.revoked_at = Some(Timestamp::now());
         let _ = save_refresh_token(&mut bucket, &refresh);
     }
     // Unknown / mismatched-client tokens also return 200 by design.
@@ -1787,7 +1787,7 @@ mod tests {
             grant_types: vec!["authorization_code".into(), "refresh_token".into()],
             response_types: vec!["code".into()],
             token_endpoint_auth_method: "client_secret_post".into(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             last_used_at: None,
             revoked_at: None,
         }
@@ -1836,7 +1836,7 @@ mod tests {
             code_challenge_method: "S256".into(),
             scope: "*".into(),
             original_state: Some("client-state-xyz".into()),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         };
         save_pending(&mut b, "internal-state", &p).unwrap();
 
@@ -1858,7 +1858,7 @@ mod tests {
             scope: "*".into(),
             code_challenge: "ch".into(),
             code_challenge_method: "S256".into(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             used_at: None,
         };
         save_authorization_code(&mut b, &c).unwrap();
@@ -1901,7 +1901,7 @@ mod tests {
             client_id: "cli_abc".into(),
             user_id: "01HUSER".into(),
             scope: "*".into(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             used_at: None,
             revoked_at: None,
         };
@@ -1922,9 +1922,9 @@ mod tests {
             client_id: "cli_abc".into(),
             user_id: "01HUSER".into(),
             scope: "*".into(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             used_at: None,
-            revoked_at: Some(Utc::now()),
+            revoked_at: Some(Timestamp::now()),
         };
         save_refresh_token(&mut b, &t).unwrap();
         // Revoked tokens look like replays to consume() — same shape

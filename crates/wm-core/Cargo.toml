@@ -19,7 +19,7 @@ serde_json.workspace = true
 serde_norway = "0.9"
 schemars.workspace = true
 reqwest.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 base64.workspace = true
 
 [dev-dependencies]

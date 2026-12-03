@@ -70,9 +70,9 @@ impl RouteRecord {
             language: r.language.clone(),
             bindings_version: r.bindings_version.clone(),
             owner_id: r.owner_id.clone(),
-            created_at: r.created_at.to_rfc3339(),
+            created_at: r.created_at.to_string(),
             hits_total: r.hits_total,
-            last_hit_at: r.last_hit_at.map(|ts| ts.to_rfc3339()),
+            last_hit_at: r.last_hit_at.map(|ts| ts.to_string()),
         }
     }
 }
@@ -225,7 +225,7 @@ impl WmMcpServer {
             .map(validate_method)
             .transpose()
             .map_err(crate::mcp::error::map_filter_error)?;
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         let since = args
             .since
             .as_deref()
