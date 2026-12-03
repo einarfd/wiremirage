@@ -623,31 +623,31 @@ async fn dispatch(State(state): State<AppState>, req: Request) -> Response {
 
 /// Message for a failed handler call (500 body + journal `error`). A clean JS
 /// exception from the engine is already a readable one-liner, so pass it
-/// through. A wasm-level *trap* otherwise dumps an opaque backtrace that's
-/// useless to the handler author — replace it with a short, actionable line.
-/// The raw error is still emitted to the host trace for operators.
+/// through. Classification downcasts to `wasmtime::Trap` directly rather
+/// than substring-matching the formatted error: host-side errors (e.g. a
+/// Valkey maxmemory OOM whose text contains "memory") are not traps and
+/// must pass through with their own text, not a budget message (#124).
+/// Genuine traps get a short line — `Trap`'s Display is a one-liner, so the
+/// wasm backtrace never leaks to the client. The raw error is still emitted
+/// to the host trace for operators.
 fn friendly_handler_error(e: &wasmtime::Error) -> String {
-    let raw = format!("{e:#}");
-    let lower = raw.to_ascii_lowercase();
-    // Only intercept genuine wasm traps (the cases that dump a backtrace);
-    // a JS error that merely mentions "unreachable" must pass through.
-    let is_wasm_trap = lower.contains("wasm trap")
-        || lower.contains("wasm backtrace")
-        || (lower.contains("unreachable") && lower.contains("wasm"));
-    if !is_wasm_trap {
-        return raw;
-    }
-    if lower.contains("epoch") || lower.contains("interrupt") {
-        "handler exceeded its time budget (epoch deadline)".to_string()
-    } else if lower.contains("fuel") {
-        "handler exceeded its CPU budget (out of fuel)".to_string()
-    } else if lower.contains("memory") || lower.contains("allocation") {
-        "handler exceeded its memory budget".to_string()
-    } else {
-        "handler trapped (engine-level fault) — common causes: calling an \
-         unsupported web API (e.g. network access) or a bug in the handler; \
-         the raw wasm backtrace is in the host logs/trace"
-            .to_string()
+    match e.downcast_ref::<wasmtime::Trap>() {
+        Some(wasmtime::Trap::Interrupt) => {
+            "handler exceeded its time budget (epoch deadline)".to_string()
+        }
+        Some(wasmtime::Trap::OutOfFuel) => {
+            "handler exceeded its CPU budget (out of fuel)".to_string()
+        }
+        Some(wasmtime::Trap::AllocationTooLarge | wasmtime::Trap::MemoryOutOfBounds) => {
+            "handler exceeded its memory budget".to_string()
+        }
+        // Any other trap: the Display text is short ("wasm trap: ..."), so
+        // no backtrace leaks. Common causes: calling an unsupported web
+        // API (e.g. network access) or a bug in the handler.
+        Some(trap) => format!("handler trapped: {trap}"),
+        // Not a trap: a JS exception or a host-side error (store backend
+        // failure, task join failure) — the text is already readable.
+        None => format!("{e:#}"),
     }
 }
 
@@ -1175,11 +1175,9 @@ async fn dispatch_inner(state: AppState, req: Request) -> anyhow::Result<Respons
                     original_body_size: body.len(),
                 };
                 tracing::error!(error = %e, "handler invocation failed");
-                // ADR-0024: bucket the trap by reason. Slice 1 uses a
-                // string match on the formatted error — adequate for
-                // operator-side aggregation, and trivially upgradable
-                // to `wasmtime::Trap` downcasting later if the
-                // pattern-match becomes brittle.
+                // ADR-0024: bucket the trap by reason. classify_trap
+                // downcasts to `wasmtime::Trap`; host-side errors land
+                // in the `host_error` bucket (#124).
                 crate::metrics::record_handler_trap(crate::metrics::classify_trap(e));
                 (
                     envelope,
@@ -1861,6 +1859,53 @@ mod tests {
     use super::parse_max_blocking_threads;
 
     #[test]
+    fn friendly_error_maps_budget_traps_to_their_messages() {
+        let e = wasmtime::Error::new(wasmtime::Trap::Interrupt);
+        assert_eq!(
+            friendly_handler_error(&e),
+            "handler exceeded its time budget (epoch deadline)"
+        );
+        let e = wasmtime::Error::new(wasmtime::Trap::OutOfFuel);
+        assert_eq!(
+            friendly_handler_error(&e),
+            "handler exceeded its CPU budget (out of fuel)"
+        );
+        let e = wasmtime::Error::new(wasmtime::Trap::AllocationTooLarge);
+        assert_eq!(
+            friendly_handler_error(&e),
+            "handler exceeded its memory budget"
+        );
+    }
+
+    #[test]
+    fn friendly_error_other_traps_stay_short_and_backtrace_free() {
+        let e = wasmtime::Error::new(wasmtime::Trap::UnreachableCodeReached);
+        let msg = friendly_handler_error(&e);
+        assert!(msg.starts_with("handler trapped: wasm trap:"), "{msg}");
+        assert!(!msg.contains("wasm backtrace"), "{msg}");
+    }
+
+    #[test]
+    fn friendly_error_host_error_with_memory_in_text_is_not_a_budget_message() {
+        // #124: a Valkey maxmemory OOM arrives as a host-side backend
+        // error whose text contains "memory". It must pass through
+        // verbatim — not be relabeled "handler exceeded its memory
+        // budget".
+        let e = wasmtime::Error::msg(
+            "storage backend error: BACKEND: \"OOM\": command not allowed when used memory > 'maxmemory'",
+        );
+        let msg = friendly_handler_error(&e);
+        assert!(msg.contains("OOM"), "{msg}");
+        assert!(!msg.contains("memory budget"), "{msg}");
+    }
+
+    #[test]
+    fn friendly_error_js_exception_passes_through() {
+        let e = wasmtime::Error::msg("Error: intentional");
+        assert_eq!(friendly_handler_error(&e), "Error: intentional");
+    }
+
+    #[test]
     fn parse_max_blocking_threads_accepts_positive_integers() {
         assert_eq!(parse_max_blocking_threads("512").unwrap(), 512);
         assert_eq!(parse_max_blocking_threads(" 4096\n").unwrap(), 4096);
@@ -1919,9 +1964,10 @@ mod tests {
 
     #[test]
     fn unreachable_trap_becomes_generic_line() {
-        let e = wasmtime::Error::msg(
-            "error while executing at wasm backtrace:\n  0: <unknown>!<wasm function 1234>\n\
-             Caused by: wasm trap: wasm `unreachable` instruction executed",
+        // Real trap as the root, wasmtime-style backtrace as context —
+        // the output must be the short trap line, not the backtrace.
+        let e = wasmtime::Error::new(wasmtime::Trap::UnreachableCodeReached).context(
+            "error while executing at wasm backtrace:\n  0: <unknown>!<wasm function 1234>",
         );
         let msg = friendly_handler_error(&e);
         assert!(msg.contains("handler trapped"), "got: {msg}");
@@ -1930,7 +1976,7 @@ mod tests {
 
     #[test]
     fn epoch_trap_reports_time_budget() {
-        let e = wasmtime::Error::msg("wasm trap: interrupt");
+        let e = wasmtime::Error::new(wasmtime::Trap::Interrupt);
         assert_eq!(
             friendly_handler_error(&e),
             "handler exceeded its time budget (epoch deadline)"
