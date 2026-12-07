@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
-    "@bytecodealliance/componentize-js": "0.24.0"
+    "@bytecodealliance/componentize-js": "0.25.0"
   },
   "devDependencies": {
     "typescript": "7.0.2"
