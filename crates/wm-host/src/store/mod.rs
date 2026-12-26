@@ -317,7 +317,10 @@ pub enum Bucket {
 /// The Valkey-backed bucket: a lazily-dialed connection checked out of the
 /// process-wide [`ConnPool`] on first use, and returned to the pool on drop.
 pub struct ValkeyBucket {
-    conn: Option<redis::Connection>,
+    // Boxed: redis 1.8.5's Connection is ~250 bytes, which made the
+    // Bucket::Valkey variant trip clippy::large_enum_variant (CI denies
+    // warnings). The connection is a heavy lazily-held resource anyway.
+    conn: Option<Box<redis::Connection>>,
     prefix: String,
     pool: Arc<ConnPool>,
 }
@@ -339,20 +342,20 @@ impl ValkeyBucket {
     /// The live connection, dialing through the pool on first use — a bucket
     /// whose handler never touches the store never dials.
     fn ensure_conn<'a>(
-        conn: &'a mut Option<redis::Connection>,
+        conn: &'a mut Option<Box<redis::Connection>>,
         pool: &ConnPool,
     ) -> Result<&'a mut redis::Connection, StoreError> {
         if conn.is_none() {
-            *conn = Some(pool.checkout()?);
+            *conn = Some(Box::new(pool.checkout()?));
         }
-        Ok(conn.as_mut().expect("just ensured"))
+        Ok(conn.as_deref_mut().expect("just ensured"))
     }
 }
 
 impl Drop for ValkeyBucket {
     fn drop(&mut self) {
         if let Some(conn) = self.conn.take() {
-            self.pool.checkin(conn);
+            self.pool.checkin(*conn);
         }
     }
 }
