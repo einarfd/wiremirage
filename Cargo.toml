@@ -63,7 +63,7 @@ schemars = { version = "1", features = ["jiff02"] }
 swc_common = "28"
 swc_ecma_ast = "31"
 swc_ecma_parser = { version = "48", features = ["typescript"] }
-swc_ecma_transforms_typescript = "58"
+swc_ecma_transforms_typescript = "59"
 swc_ecma_codegen = "34"
 
 [profile.release]
